@@ -34,10 +34,8 @@ export default function AddPeerDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>手动添加局域网设备</DialogTitle>
-          <DialogDescription>
-            输入另一台电视或平板的局域网地址（例如 192.168.1.20:8099），探测在线后自动收藏。
-          </DialogDescription>
+          <DialogTitle>添加设备</DialogTitle>
+          <DialogDescription>支持局域网、Tailscale/VPN IP 或域名。</DialogDescription>
         </DialogHeader>
         <form
           onSubmit={e => {
@@ -48,18 +46,18 @@ export default function AddPeerDialog({
         >
           <FieldGroup>
             <Field>
-              <FieldLabel htmlFor="manual-peer-host">设备地址（IP:端口）</FieldLabel>
+              <FieldLabel htmlFor="manual-peer-host">设备地址</FieldLabel>
               <Input
                 id="manual-peer-host"
                 autoFocus
                 autoComplete="off"
                 autoCapitalize="none"
                 spellCheck={false}
-                placeholder="192.168.1.20:8099"
+                placeholder="192.168.1.20 或 https://tv.example.com"
                 value={hostInput}
                 onChange={e => onHostChange(e.target.value)}
               />
-              <FieldDescription>如果未填写端口，将默认使用 :8099。</FieldDescription>
+              <FieldDescription>默认端口 HTTP :8099 / HTTPS :443</FieldDescription>
               <FieldError>{error}</FieldError>
             </Field>
           </FieldGroup>
@@ -71,10 +69,10 @@ export default function AddPeerDialog({
               {pending ? (
                 <>
                   <LoaderCircle className="size-4 animate-spin" />
-                  探测中…
+                  连接中…
                 </>
               ) : (
-                '探测并收藏'
+                '连接并收藏'
               )}
             </Button>
           </DialogFooter>

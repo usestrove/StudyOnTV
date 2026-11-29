@@ -39,6 +39,7 @@ class DeviceConsoleActivity : Activity() {
         const val EXTRA_DEVICE_NAME = "device_name"
         const val EXTRA_IP = "ip"
         const val EXTRA_PORT = "port"
+        const val EXTRA_SCHEME = "scheme"
 
         private const val REQ_FILE_CHOOSER = 4101
         private const val REQ_SAVE_DOWNLOAD = 4102
@@ -95,8 +96,9 @@ class DeviceConsoleActivity : Activity() {
         ParentUi.applySystemBars(this, palette)
 
         val ip = intent.getStringExtra(EXTRA_IP).orEmpty()
-        val port = intent.getIntExtra(EXTRA_PORT, LanNet.DEFAULT_HTTP_PORT)
-        val parsed = LanNet.parsePrivateLanHost("$ip:$port", LanNet.DEFAULT_HTTP_PORT)
+        val scheme = intent.getStringExtra(EXTRA_SCHEME).orEmpty().lowercase().let { if (it == "https") "https" else "http" }
+        val port = intent.getIntExtra(EXTRA_PORT, if (scheme == "https") 443 else LanNet.DEFAULT_HTTP_PORT)
+        val parsed = LanNet.parseManualHost("$scheme://${LanNet.formatHostPort(ip, port, scheme)}", port)
         if (parsed == null) {
             Toast.makeText(this, "无效的设备地址", Toast.LENGTH_SHORT).show()
             finish()
@@ -119,7 +121,7 @@ class DeviceConsoleActivity : Activity() {
                 }
 
                 override fun onCopyUrl() {
-                    val adminUrl = "http://${targetHost.host}/admin/"
+                    val adminUrl = targetHost.adminUrl
                     ParentUi.copyToClipboard(this@DeviceConsoleActivity, "StudyOnTV Admin", adminUrl, "已复制 $adminUrl")
                 }
 
@@ -176,8 +178,15 @@ class DeviceConsoleActivity : Activity() {
             private fun handleUrlNavigation(uri: Uri?): Boolean {
                 if (uri == null) return true
                 val scheme = uri.scheme?.lowercase().orEmpty()
-                if (scheme == "http" && uri.host == targetHost.ip && (uri.port == targetHost.port || (uri.port == -1 && targetHost.port == 80))) {
-                    return false // 同一局域网目标设备内导航，留在 WebView
+                val uriPort = when {
+                    uri.port > 0 -> uri.port
+                    scheme == "https" -> 443
+                    scheme == "http" -> 80
+                    else -> -1
+                }
+                val expectedHost = targetHost.ip.trim('[', ']')
+                if (scheme == targetHost.scheme && uri.host.equals(expectedHost, ignoreCase = true) && uriPort == targetHost.port) {
+                    return false // 同一目标设备内导航，留在 WebView
                 }
                 if (scheme == "https" || scheme == "http") {
                     try {
@@ -251,7 +260,7 @@ class DeviceConsoleActivity : Activity() {
                 ParentDiag.warn("FileChooser", "no file picker available accept=$acceptRaw mime=$mimeType")
                 Toast.makeText(
                     this@DeviceConsoleActivity,
-                    "当前设备没有可用的文件选择器，请复制网址到手机浏览器导入",
+                    "打不开文件选择器，请复制网址到浏览器导入",
                     Toast.LENGTH_LONG
                 ).show()
                 return false
@@ -298,8 +307,8 @@ class DeviceConsoleActivity : Activity() {
         }
 
         webView.setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-            if (!url.startsWith("http://${targetHost.host}/")) {
-                Toast.makeText(this, "请使用电脑浏览器导出该文件", Toast.LENGTH_SHORT).show()
+            if (!url.startsWith("${targetHost.baseUrl}/")) {
+                Toast.makeText(this, "请用浏览器导出", Toast.LENGTH_SHORT).show()
                 return@DownloadListener
             }
             val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
@@ -314,13 +323,13 @@ class DeviceConsoleActivity : Activity() {
                 @Suppress("DEPRECATION")
                 startActivityForResult(saveIntent, REQ_SAVE_DOWNLOAD)
             } catch (_: Exception) {
-                Toast.makeText(this, "当前系统不支持保存文件对话框", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "系统不支持保存文件", Toast.LENGTH_SHORT).show()
             }
         })
     }
 
     private fun loadAdminHome() {
-        views.webView.loadUrl("http://${targetHost.host}/admin/")
+        views.webView.loadUrl(targetHost.adminUrl)
     }
 
     private fun showOffline(reason: String) {
@@ -364,12 +373,14 @@ class DeviceConsoleActivity : Activity() {
     }
 
     private fun saveHttpDownload(downloadUrl: String, userAgent: String?, destUri: Uri) {
-        Toast.makeText(this, "正在保存导出文件…", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "正在导出…", Toast.LENGTH_SHORT).show()
         val cookie = CookieManager.getInstance().getCookie(downloadUrl)
         io.execute {
             var conn: HttpURLConnection? = null
             try {
-                conn = (URL(downloadUrl).openConnection(Proxy.NO_PROXY) as HttpURLConnection).apply {
+                val parsedUrl = URL(downloadUrl)
+                val rawConn = if (LanNet.isPrivateLanIp(targetHost.ip)) parsedUrl.openConnection(Proxy.NO_PROXY) else parsedUrl.openConnection()
+                conn = (rawConn as HttpURLConnection).apply {
                     connectTimeout = 8_000
                     readTimeout = 20_000
                     instanceFollowRedirects = false
@@ -384,7 +395,7 @@ class DeviceConsoleActivity : Activity() {
                 conn.inputStream.use { input ->
                     outStream.use { output -> input.copyTo(output) }
                 }
-                runOnUiThread { Toast.makeText(this, "文件已保存成功", Toast.LENGTH_SHORT).show() }
+                runOnUiThread { Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show() }
             } catch (e: Exception) {
                 runOnUiThread { Toast.makeText(this, "导出失败：${e.message}", Toast.LENGTH_LONG).show() }
             } finally {

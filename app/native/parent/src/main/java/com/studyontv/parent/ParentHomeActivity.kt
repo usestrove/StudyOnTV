@@ -124,7 +124,7 @@ class ParentHomeActivity : Activity() {
         }
         actionsRow.addView(scanBtn)
         actionsRow.addView(ParentUi.spacer(this, heightDp = 1, widthDp = 8))
-        actionsRow.addView(ParentUi.secondaryButton(this, p, "添加 IP") {
+        actionsRow.addView(ParentUi.secondaryButton(this, p, "添加设备") {
             showManualAddDialog()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -167,7 +167,7 @@ class ParentHomeActivity : Activity() {
 
     private fun updateNetworkSubtitle() {
         val ips = LanNet.localPrivateIpv4Addresses()
-        subtitleView.text = if (ips.isNotEmpty()) "局域网 ${ips.first()}" else "未连接 Wi-Fi"
+        subtitleView.text = if (ips.isNotEmpty()) "本机 ${ips.first()}" else "未连接 Wi-Fi"
     }
 
     private fun checkAppUpdate() {
@@ -199,11 +199,11 @@ class ParentHomeActivity : Activity() {
                 val foundMap = LinkedHashMap<String, LanNet.DiscoveredDevice>()
                 for (d in udpFound) foundMap[d.id] = d
 
-                // 2. 对已保存但未响应 UDP 的设备做一次 HTTP /api/hello 探测（兼容跨 AP 隔离 UDP 广播）
+                // 2. 对已保存但未响应 UDP 的设备做一次 HTTP/HTTPS /api/hello 探测（兼容跨 AP 与手动添加的远程/域名设备）
                 val savedSnapshot = DeviceStore.load(this)
                 for (saved in savedSnapshot) {
                     if (saved.id in foundMap) continue
-                    val probed = LanNet.probeHello(saved.ip, saved.port, timeoutMs = 1200)
+                    val probed = LanNet.probeHello(saved.ip, saved.port, timeoutMs = 1500, scheme = saved.scheme)
                     if (probed != null) foundMap[probed.id] = probed
                 }
 
@@ -228,7 +228,7 @@ class ParentHomeActivity : Activity() {
                     updateNetworkSubtitle()
                     renderDevices()
                     if (!silent && liveIds.isEmpty() && merged.isEmpty()) {
-                        Toast.makeText(this, "未发现设备，可点「添加 IP」或「无线安装」", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, "未发现设备，可手动添加或无线安装", Toast.LENGTH_SHORT).show()
                     }
                 }
             } catch (e: Exception) {
@@ -255,12 +255,12 @@ class ParentHomeActivity : Activity() {
                 setTextColor(p.textPrimary)
             })
             emptyCard.addView(TextView(this).apply {
-                text = "同 Wi-Fi 打开设备端「题了个题」后点上方「扫描设备」，或直接无线安装。"
+                text = "在设备上打开「题了个题」后点「扫描设备」"
                 textSize = 13f
                 setTextColor(p.textMuted)
                 setPadding(0, ParentUi.dp(this@ParentHomeActivity, 6), 0, ParentUi.dp(this@ParentHomeActivity, 12))
             })
-            emptyCard.addView(ParentUi.primaryButton(this, p, "无线 ADB 安装 / 修权限") {
+            emptyCard.addView(ParentUi.primaryButton(this, p, "无线安装 / 修权限") {
                 openAdbWizard(prefillIp = null, fixOnly = false)
             })
             deviceListContainer.addView(emptyCard)
@@ -368,8 +368,8 @@ class ParentHomeActivity : Activity() {
         val menu = PopupMenu(this, anchor)
         menu.menu.add(0, 1, 0, if (dev.pinned) "取消置顶" else "置顶")
         menu.menu.add(0, 2, 1, "刷新状态")
-        menu.menu.add(0, 3, 2, "无线 ADB 重装 / 升级")
-        if (DeviceStore.hasSessionToken(this, dev.id)) menu.menu.add(0, 5, 3, "清除登录状态")
+        menu.menu.add(0, 3, 2, "重装 / 升级")
+        if (DeviceStore.hasSessionToken(this, dev.id)) menu.menu.add(0, 5, 3, "退出登录")
         menu.menu.add(0, 4, 4, "移除")
         menu.setOnMenuItemClickListener { item ->
             when (item.itemId) {
@@ -377,12 +377,12 @@ class ParentHomeActivity : Activity() {
                     devices = DeviceStore.togglePin(this, dev.id)
                     renderDevices()
                 }
-                2 -> probeSingleHost(dev.host, openOnSuccess = false)
+                2 -> probeSingleHost(dev.baseUrl, openOnSuccess = false)
                 3 -> openAdbWizard(prefillIp = dev.ip, fixOnly = false)
                 5 -> {
                     DeviceStore.saveSessionToken(this, dev.id, "")
                     renderDevices()
-                    Toast.makeText(this, "已清除登录状态", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "已退出登录", Toast.LENGTH_SHORT).show()
                 }
                 4 -> {
                     devices = DeviceStore.remove(this, dev.id)
@@ -401,33 +401,34 @@ class ParentHomeActivity : Activity() {
             setPadding(pad, ParentUi.dp(this@ParentHomeActivity, 10), pad, 0)
         }
         val input = EditText(this).apply {
-            hint = "例如 192.168.1.88（默认端口 8099）"
+            hint = if (BuildConfig.LOCAL_ONLY) "192.168.1.88" else "IP 或域名，如 192.168.1.88"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             isSingleLine = true
         }
         container.addView(input)
 
         AlertDialog.Builder(this)
-            .setTitle("添加设备 IP")
+            .setTitle("添加设备")
             .setView(container)
             .setNegativeButton("取消", null)
             .setPositiveButton("连接") { _, _ ->
                 val raw = input.text?.toString().orEmpty().trim()
-                val parsed = LanNet.parsePrivateLanHost(raw, LanNet.DEFAULT_HTTP_PORT)
+                val parsed = LanNet.parseManualHost(raw, LanNet.DEFAULT_HTTP_PORT)
                 if (parsed == null) {
-                    Toast.makeText(this, "请输入局域网 IP（如 192.168.x.x）", Toast.LENGTH_SHORT).show()
+                    val tip = if (BuildConfig.LOCAL_ONLY) "仅支持局域网 IP" else "请输入有效 IP 或域名"
+                    Toast.makeText(this, tip, Toast.LENGTH_SHORT).show()
                 } else {
-                    probeSingleHost(parsed.host, openOnSuccess = true)
+                    probeSingleHost(parsed.baseUrl, openOnSuccess = true)
                 }
             }
             .show()
     }
 
     private fun probeSingleHost(rawHost: String, openOnSuccess: Boolean) {
-        val parsed = LanNet.parsePrivateLanHost(rawHost, LanNet.DEFAULT_HTTP_PORT) ?: return
+        val parsed = LanNet.parseManualHost(rawHost, LanNet.DEFAULT_HTTP_PORT) ?: return
         Toast.makeText(this, "正在连接 ${parsed.host}…", Toast.LENGTH_SHORT).show()
         io.execute {
-            val found = LanNet.probeHello(parsed.ip, parsed.port, timeoutMs = 3000)
+            val found = LanNet.probeHelloTarget(parsed, timeoutMs = 4000)
             runOnUiThread {
                 if (found != null) {
                     devices = DeviceStore.recordDiscovered(this, listOf(found))
@@ -440,7 +441,7 @@ class ParentHomeActivity : Activity() {
                 } else {
                     Toast.makeText(
                         this,
-                        "连不上 ${parsed.host}：请确认电视已打开「题了个题」且与手机在同一 Wi-Fi",
+                        "连不上 ${parsed.host}，请确认设备已打开「题了个题」",
                         Toast.LENGTH_LONG
                     ).show()
                 }
@@ -455,6 +456,7 @@ class ParentHomeActivity : Activity() {
                 .putExtra(DeviceConsoleActivity.EXTRA_DEVICE_NAME, dev.name)
                 .putExtra(DeviceConsoleActivity.EXTRA_IP, dev.ip)
                 .putExtra(DeviceConsoleActivity.EXTRA_PORT, dev.port)
+                .putExtra(DeviceConsoleActivity.EXTRA_SCHEME, dev.scheme)
         )
     }
 
