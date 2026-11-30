@@ -34,7 +34,8 @@ class LocalStore(
         internal val SHARED_KEYS = setOf(
             "admin_token", "speech_settings", "grading_settings", "bank_automation", "bank_automation_status",
             "daily_report_settings", "daily_report_status",
-            "children", "active_child", "parent_access", "onboarded", "bank_market_sources"
+            "children", "active_child", "parent_access", "onboarded", "bank_market_sources",
+            "tv_sleep_seq", "tv_last_awake"
         )
         /** 备份导出时必须排除的含密钥 / 鉴权存储键 */
         internal val SECRET_KV_KEYS = setOf(
@@ -44,7 +45,8 @@ class LocalStore(
         internal val EPHEMERAL_KV_KEYS = setOf(
             "active_round", "last_answer", "feedback_result", "feedback_deadline",
             "review_feedback", "remote_override", "rest_deadline", "rest_watched_ms",
-            "boot_quota_ms", "video_lesson", "daily_report_status"
+            "boot_quota_ms", "video_lesson", "daily_report_status",
+            "tv_sleep_seq", "tv_last_awake"
         )
         const val MAX_CHILDREN = 8
         /** 多设备裁剪式同步允许的范围白名单 */
@@ -190,10 +192,11 @@ class LocalStore(
         banks: List<String> = emptyList(), spaced: Boolean = false, wrongFirst: Boolean = false,
         coverageFirst: Boolean = false, newFirst: Boolean = false, excludeId: String? = null,
         onlyWrong: Boolean = false, missedOnly: Boolean = false, child: String = activeChild(),
-        gradeSubjects: Map<String, List<String>> = emptyMap(), explicitSubjectFilter: Boolean = false
+        gradeSubjects: Map<String, List<String>> = emptyMap(), explicitSubjectFilter: Boolean = false,
+        excludeIds: Set<String> = emptySet()
     ): JSONObject? = pickQuestionImpl(
         subjects, levels, selectedLevel, banks, spaced, wrongFirst, coverageFirst, newFirst,
-        excludeId, onlyWrong, missedOnly, child, gradeSubjects, explicitSubjectFilter
+        excludeId, onlyWrong, missedOnly, child, gradeSubjects, explicitSubjectFilter, excludeIds
     )
 
     fun pickDeck(
@@ -202,10 +205,10 @@ class LocalStore(
         wrongFirst: Boolean = false, coverageFirst: Boolean = false, newFirst: Boolean = false,
         excludeId: String? = null, onlyWrong: Boolean = false, missedOnly: Boolean = false,
         child: String = activeChild(), gradeSubjects: Map<String, List<String>> = emptyMap(),
-        explicitSubjectFilter: Boolean = false
+        explicitSubjectFilter: Boolean = false, excludeIds: Set<String> = emptySet()
     ): JSONArray = pickDeckImpl(
         count, subjects, levels, selectedLevel, banks, spaced, wrongFirst, coverageFirst, newFirst,
-        excludeId, onlyWrong, missedOnly, child, gradeSubjects, explicitSubjectFilter
+        excludeId, onlyWrong, missedOnly, child, gradeSubjects, explicitSubjectFilter, excludeIds
     )
 
     fun distinctLevels(
