@@ -47,8 +47,11 @@ class WebShell(private val context: Context) {
         s.builtInZoomControls = false
         s.displayZoomControls = false
         // #141：电视把系统字体调大后，WebView 会把学习页的字再放大一遍，题干被顶出屏幕；
-        // 页面自己按 0.5208vw 和「学习页字号」缩放，这里固定 100%，只认家长设置的值
+        // 同时解除 WebView 默认 8px 最小字号下限，由页面按统一逻辑画布（128rem × 72rem）
+        // 与家长设置的「学习页字号」精确等比缩放，消除不同 DPI 电视间 8px 地板导致的比例不一致。
         s.textZoom = 100
+        s.minimumFontSize = 1
+        s.minimumLogicalFontSize = 1
         s.useWideViewPort = true
         s.loadWithOverviewMode = false
         s.userAgentString = s.userAgentString + " StudyOnTV/0.1 (AndroidTV)"
