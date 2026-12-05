@@ -238,9 +238,34 @@
     window.clearTimeout(rt.toastTimer);
     rt.toastTimer = window.setTimeout(function () { box.className = 'toast'; }, 3000);
   }
+  function setTopNav(label, action) {
+    var btn = $('topNavBtn');
+    if (!btn) return;
+    if (label && action) {
+      btn.textContent = label;
+      btn.setAttribute('data-action', action);
+      btn.style.display = '';
+    } else {
+      btn.textContent = '';
+      btn.removeAttribute('data-action');
+      btn.style.display = 'none';
+    }
+  }
   function show(screen) {
     clearResumeTimer();
-    if (screen !== 'quiz') nativeCall('stopReading');
+    setTopNav('', '');
+    if (screen === 'quiz' && isHubAvailable()) {
+      setTopNav('返回学习中心', 'back-hub');
+    }
+    if (screen !== 'quiz') {
+      nativeCall('stopReading');
+      nativeCall('stopInlineVoice');
+    }
+    if (screen === 'lock') {
+      if ($('lockIcon')) $('lockIcon').style.display = '';
+      if ($('lockDesc')) $('lockDesc').style.display = '';
+      if ($('lockNote')) $('lockNote').style.display = '';
+    }
     all('.screen').forEach(function (el) { el.className = 'screen'; });
     var target = $('screen-' + screen);
     if (target) target.className = 'screen active';
@@ -264,27 +289,32 @@
     for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
     return null;
   }
+  function setTopPill(text) {
+    var el = $('topPill');
+    if (!el) return;
+    el.textContent = text || '';
+    el.style.display = text ? '' : 'none';
+  }
   function pill() {
-    var c = state.config || {}, st = state.learning || {}, study = state.study || {};
+    var c = state.config || {}, st = state.learning || {};
     var who = (state.children && state.children.length > 1) ? (childName() + ' · ') : '';
     if (c.supervisionEnabled === false) {
-      var streak = study.streakDays > 0 ? ' · 🔥 连续 ' + study.streakDays + ' 天' : '';
-      $('topPill').textContent = who + '纯粹学习模式' + streak;
+      setTopPill(state.children && state.children.length > 1 ? childName() : '');
       return;
     }
     var left = Math.max(0, (c.roundsPerDay || 3) - (st.roundsDoneToday || 0));
-    if (st.override && st.override.mode === 'unlock') { $('topPill').textContent = who + '家长已解锁 · ' + unlockExpiry(st.override); return; }
-    if (st.override && st.override.mode === 'indefinite') { $('topPill').textContent = who + '管控已关闭'; return; }
+    if (st.override && st.override.mode === 'unlock') { setTopPill(who + '家长已解锁 · ' + unlockExpiry(st.override)); return; }
+    if (st.override && st.override.mode === 'indefinite') { setTopPill(who + '管控已关闭'); return; }
     var point = st.activePoint;
     var pointName = point && point.name ? point.name : '';
     if (st.free) {
-      if (!pointName) { $('topPill').textContent = who + '自由时段'; return; }
-      $('topPill').textContent = who + (point.mode === 'exempt' ? '大人豁免 · ' : '网课时间 · ') + pointName + (point.until ? ' 至 ' + point.until : '');
+      if (!pointName) { setTopPill(who + '自由时段'); return; }
+      setTopPill(who + (point.mode === 'exempt' ? '大人豁免 · ' : '网课时间 · ') + pointName + (point.until ? ' 至 ' + point.until : ''));
       return;
     }
     var remSec = (st.remainingSeconds || 0) + (st.freeQuotaSeconds || 0);
     var remStr = remSec > 0 ? (remSec < 3600 ? '剩 ' + Math.ceil(remSec / 60) + ' 分钟' : '剩 ' + Math.floor(remSec / 3600) + ' 小时 ' + Math.ceil((remSec % 3600) / 60) + ' 分') + ' · ' : '';
-    $('topPill').textContent = who + (pointName ? '网课时间 · ' + pointName + ' 至 ' + (point.until || '') + ' · ' : '') + remStr + '还剩 ' + left + ' 组' + (st.extraPool > 0 ? ' · 加练池 ' + st.extraPool + ' 题' : '');
+    setTopPill(who + (pointName ? '网课时间 · ' + pointName + ' 至 ' + (point.until || '') + ' · ' : '') + remStr + '还剩 ' + left + ' 组' + (st.extraPool > 0 ? ' · 加练池 ' + st.extraPool + ' 题' : ''));
   }
   function pollAllowed() {
     return !rt.pagePaused && !document.hidden && state.screen !== 'pair' && state.loaded &&
@@ -379,6 +409,6 @@
   app.canUnlock = canUnlock; app.canUnlockSettings = canUnlockSettings; app.isSettingsLockActive = isSettingsLockActive;
   app.nativeCall = nativeCall; app.request = request; app.toast = toast; app.show = show;
   app.left2 = left2; app.unlockExpiry = unlockExpiry; app.childName = childName; app.findChild = findChild;
-  app.pill = pill; app.pollAllowed = pollAllowed; app.loadState = loadState;
+  app.setTopPill = setTopPill; app.setTopNav = setTopNav; app.pill = pill; app.pollAllowed = pollAllowed; app.loadState = loadState;
   app.applyFont = applyFont; app.applyTheme = applyTheme; app.icon = icon; app.isTv = isTv;
 })();

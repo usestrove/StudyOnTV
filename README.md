@@ -24,20 +24,26 @@
 
 ## 安装
 
-Android 平板、手机和电视使用同一套规则，分别安装对应版本：
+不同设备安装对应版本即可（同一套题库与规则）：
 
-- [**手机/平板/TV GitHub 下载（首选）**](https://github.com/chadyi/StudyOnTV/releases/latest)
-- [**Gitee 镜像**](https://gitee.com/chadyi/StudyOnTV)（国内访问 GitHub 慢时用这个：代码、tag 和每次版本的安装包都一样）
-- [**共享题库仓库 Gitee 镜像**](https://gitee.com/chadyi/StudyOnTV-banks)（App 里拉官方题库会自动在 GitHub / Gitee 之间来回试，不用手动改）
+- [**GitHub Release 下载（首选，含全部安装包）**](https://github.com/chadyi/StudyOnTV/releases/latest)
+- [**Gitee 镜像**](https://gitee.com/chadyi/StudyOnTV)（国内访问 GitHub 慢时用这个：代码、tag 和安装包一致）
+- [**共享题库仓库 Gitee 镜像**](https://gitee.com/chadyi/StudyOnTV-banks)（App 内在线题库会自动切换镜像）
 
-如果无法访问 GitHub，可使用蒲公英备用下载：
+无法访问 GitHub 时可使用蒲公英备用下载：
 
-- **[手机 / 平板版 · 蒲公英备用下载](https://www.pgyer.com/StudyOnTVMobile)**
-- **[TV 版 · 蒲公英备用下载](https://www.pgyer.com/StudyOnTVTV)**
+- **[家长管理端 · 蒲公英备用下载](https://www.pgyer.com/tilegetijiazhangduan)**（装在家长安卓手机上，可自动发现家里设备，并**免 U 盘、免电脑直接给电视无线安装软件和开启权限**）
+- **[手机 / 平板版 · 蒲公英备用下载](https://www.pgyer.com/StudyOnTVMobile)**（装在孩子用的安卓手机或平板上）
+- **[TV 版 · 蒲公英备用下载](https://www.pgyer.com/StudyOnTVTV)**（装在智能电视、电视盒子或投影仪上）
 
-手机和平板直接下载安装；电视可通过 U 盘或 ADB 安装。首次打开设置管理密码，权限可以按需开启，也可以稍后再设置。
+**安装方式**：
+- **孩子用的手机 / 平板**：直接下载手机/平板版 APK 安装即可。
+- **电视 / 盒子**：如果你用的是**安卓手机**，推荐先在手机装「家长管理端」，电视打开开发者选项和网络调试后，在同一 Wi-Fi 下直接用家长管理端给电视安装软件并一键开权限（不需要 U 盘和电脑）；也可以通过 U 盘或电脑 ADB 安装。
+- **iPhone / 电脑家长**：不需要装家长端 App，直接扫码或浏览器访问设备提示的局域网地址即可管理。
 
-👉 **[安装指南 → docs/install.md](./docs/install.md)**
+首次打开设置管理密码，权限按需开启，也可以先用纯学习模式稍后再开权限。覆盖升级直接安装即可，切勿先卸载旧版。
+
+👉 **[完整安装与各品牌电视开调试指南 → docs/install.md](./docs/install.md)**
 
 ---
 
@@ -69,17 +75,23 @@ Android 平板、手机和电视使用同一套规则，分别安装对应版本
 ## 截图
 
 <div align="center">
-<img src="./docs/screenshots/tablet-quiz.png" width="780" alt="平板公式与主观题作答"><br><sub>平板学习 · 公式、文字与手写作答</sub><br><br>
-<img src="./docs/screenshots/tablet-handwriting.png" width="780" alt="平板手写作答"><br><sub>手写过程可提交家长、Agent 或图像模型批改</sub><br><br>
+<img src="./docs/screenshots/tablet-hub.png" width="780" alt="自主学习中心"><br><sub>自主学习中心 · 记忆复习、错题先背再测、闪卡背诵与闯关刷题</sub><br><br>
+<img src="./docs/screenshots/tablet-quiz.png" width="780" alt="平板公式与主观题作答"><br><sub>平板学习 · 公式、语音与文字作答</sub><br><br>
+<img src="./docs/screenshots/tablet-handwriting.png" width="780" alt="平板手写作答"><br><sub>页内手写作答 · 可提交家长、Agent 或多模态模型批改</sub><br><br>
 <table><tr>
 <td align="center"><img src="./docs/screenshots/phone-quiz.png" width="280" alt="手机公式与主观题作答"><br><sub>手机学习 · 与平板共用题库和规则</sub></td>
-<td align="center"><img src="./docs/screenshots/parent-review.png" width="280" alt="家长批改与 AI 设置"><br><sub>家长批改与 AI 设置</sub></td>
+<td align="center"><img src="./docs/screenshots/parent-review.png" width="280" alt="家长批改与 AI 设置"><br><sub>家长批改与 AI 自动批改</sub></td>
 </tr></table>
 
 <br>
 
 <img src="./docs/screenshots/tv-quiz.png" width="780" alt="电视端答题">
-<br><sub>遥控器选题，答完在下方显示对错、正确答案与解析</sub>
+<br><sub>电视端答题 · 遥控器方向键选题，支持题目朗读</sub>
+
+<br><br>
+
+<img src="./docs/screenshots/tv-flashcard.png" width="780" alt="电视端艾宾浩斯闪卡背诵">
+<br><sub>艾宾浩斯闪卡背诵 · 翻看解析并按熟练度自动安排下次复习间隔</sub>
 
 <br><br>
 
@@ -94,12 +106,22 @@ Android 平板、手机和电视使用同一套规则，分别安装对应版本
 <br><br>
 
 <table><tr>
-<td align="center"><img src="./docs/screenshots/parent-rules.png" width="220" alt="按周设置可用时间"><br><sub>按周设置可用时间，节假日可同步</sub></td>
-<td align="center"><img src="./docs/screenshots/parent-bank.png" width="220" alt="题库表格与 AI 出题"><br><sub>题库表格 · AI 出题</sub></td>
-<td align="center"><img src="./docs/screenshots/parent-log.png" width="220" alt="使用记录"><br><sub>7天使用记录</sub></td>
+<td align="center"><img src="./docs/screenshots/parent-home.png" width="220" alt="家长首页与临时解锁"><br><sub>首页状态 · 一键临时解锁与近 7 天记录</sub></td>
+<td align="center"><img src="./docs/screenshots/parent-rules.png" width="220" alt="按周设置可用时间"><br><sub>学习计划 · 按周时段与节假日同步</sub></td>
+<td align="center"><img src="./docs/screenshots/parent-wrongbook.png" width="220" alt="错题库与加练池"><br><sub>错题库 · 一键加入加练池</sub></td>
 </tr></table>
 
-<img src="./docs/screenshots/parent-desktop.png" width="780" alt="电脑上的家长管理面板"><br><sub>电脑管理 · 规则、题库、批改与学习记录</sub>
+<br>
+
+<table><tr>
+<td align="center"><img src="./docs/screenshots/parent-bank.png" width="220" alt="题库管理"><br><sub>题库管理 · 分库筛选与公式预览</sub></td>
+<td align="center"><img src="./docs/screenshots/parent-ai-generate.png" width="220" alt="AI 错题举一反三出题"><br><sub>AI 智能出题 · 错题举一反三</sub></td>
+<td align="center"><img src="./docs/screenshots/parent-log.png" width="220" alt="学情诊断与分科掌握度"><br><sub>学情诊断 · 记忆成熟度与分科掌握</sub></td>
+</tr></table>
+
+<br>
+
+<img src="./docs/screenshots/parent-desktop.png" width="780" alt="电脑上的家长管理面板"><br><sub>电脑管理 · 规则、题库、批改与学情总览</sub>
 
 </div>
 

@@ -78,7 +78,7 @@
     var due = study.dueCount || 0;
     var wrong = study.wrongCount || 0;
     var totalQ = study.totalQuestions || 0;
-    if ($('hubStreak')) $('hubStreak').textContent = '🔥 连续学习 ' + streak + ' 天';
+    if ($('hubStreak')) $('hubStreak').textContent = '连续学习 ' + streak + ' 天';
     if ($('hubToday')) $('hubToday').textContent = todayAns > 0 ? ('今日已练 ' + todayAns + ' 题（正确率 ' + acc + '%）') : '今日尚未开始练习';
     if ($('hubMastered')) $('hubMastered').textContent = '已掌握 ' + mastered + ' 题';
     if ($('hubDueBadge')) {
@@ -86,7 +86,7 @@
       $('hubDueBadge').className = 'hub-card-badge' + (due > 0 ? '' : ' hub-badge-ok');
     }
     if ($('hubWrongBadge')) {
-      $('hubWrongBadge').textContent = wrong > 0 ? (wrong + ' 道错题') : '已清零 🎉';
+      $('hubWrongBadge').textContent = wrong > 0 ? (wrong + ' 道错题') : '已清零';
       $('hubWrongBadge').className = 'hub-card-badge ' + (wrong > 0 ? 'hub-badge-warn' : 'hub-badge-ok');
     }
     if ($('hubCardBadge')) $('hubCardBadge').textContent = totalQ > 0 ? ('共 ' + totalQ + ' 题') : '闪卡速记';
@@ -96,11 +96,13 @@
     }
     if ($('hubSubtitle')) {
       var ov2 = state.learning && state.learning.override;
-      $('hubSubtitle').textContent = app.isPureStudyMode()
-        ? '先背再测、定时复习与错题清零，每天进步一点点'
+      var subText = app.isPureStudyMode()
+        ? ''
         : (ov2 && ov2.mode === 'unlock'
-          ? app.unlockExpiry(ov2) + '，随时挑个模式巩固知识'
-          : (app.scheduleText() ? app.scheduleText() + ' 为学习时段，现在可自由练习或返回桌面' : '随时开始背诵与刷题，也可以返回桌面'));
+          ? app.unlockExpiry(ov2)
+          : (app.scheduleText() ? app.scheduleText() + ' 为学习时段' : ''));
+      $('hubSubtitle').textContent = subText;
+      $('hubSubtitle').style.display = subText ? '' : 'none';
     }
   }
 
@@ -118,28 +120,15 @@
     var kidsBox = $('hubChildren');
     if (kidsBox) {
       kidsBox.innerHTML = '';
-      if ((state.children || []).length > 1) {
-        (state.children || []).forEach(function (kid) {
-          var btn = document.createElement('button');
-          var isAct = kid.id === state.activeChild || !!kid.active;
-          btn.className = 'btn ' + (isAct ? 'btn-primary' : 'btn-ghost') + ' focusable hub-child-btn';
-          btn.setAttribute('data-action', 'hub-switch-child');
-          btn.setAttribute('data-child', kid.id);
-          btn.textContent = (isAct ? '✓ ' : '') + (kid.hasPin ? '🔒 ' : '') + kid.name;
-          kidsBox.appendChild(btn);
-        });
-      }
+      kidsBox.style.display = 'none';
     }
     var actionsBox = $('hubActions');
-    if (actionsBox) {
-      actionsBox.innerHTML = '';
-      if (app.isPureStudyMode() || (state.learning && (state.learning.canExit || state.learning.free))) {
-        var homeBtn = document.createElement('button');
-        homeBtn.className = 'btn btn-ghost focusable';
-        homeBtn.setAttribute('data-action', 'home');
-        homeBtn.textContent = '退出回桌面';
-        actionsBox.appendChild(homeBtn);
-      }
+    if (actionsBox) actionsBox.innerHTML = '';
+    app.pill();
+    if ((state.children || []).length > 1) {
+      app.setTopNav('返回', 'choose-child');
+    } else if (app.isPureStudyMode() || (state.learning && (state.learning.canExit || state.learning.free))) {
+      app.setTopNav('退出回桌面', 'home');
     }
     if ($('hubNote')) $('hubNote').textContent = '';
     app.focusDefault();
@@ -155,7 +144,7 @@
       button.className = 'btn ' + (kid.active ? 'btn-primary' : 'btn-ghost') + ' focusable';
       button.setAttribute('data-action', 'start-as-child');
       button.setAttribute('data-child', kid.id);
-      var label = (kid.hasPin ? '🔒 ' : '') + kid.name;
+      var label = kid.name + (kid.hasPin ? '（需密码）' : '');
       button.textContent = isStart ? '开始学习 · ' + label : label;
       $('lockActions').appendChild(button);
     });
@@ -164,12 +153,17 @@
   function chooseChild() {
     state.lockReason = state.learning.reason || 'timeup'; // 让 2 秒轮询不要把它冲掉
     state.wasFree = !!state.learning.free;
-    app.show('lock'); app.icon($('lockIcon'), 'pencil');
+    app.show('lock');
+    app.setTopPill('');
+    if (app.isPureStudyMode() || (state.learning && (state.learning.canExit || state.learning.free))) {
+      app.setTopNav('退出回桌面', 'home');
+    }
+    if ($('lockIcon')) { $('lockIcon').innerHTML = ''; $('lockIcon').style.display = 'none'; }
     $('lockTitle').textContent = '是谁在学？';
-    $('lockDesc').textContent = '每个孩子单独记录学习进度和使用时间';
+    if ($('lockDesc')) { $('lockDesc').textContent = ''; $('lockDesc').style.display = 'none'; }
     $('lockActions').innerHTML = '';
     appendChildChooser(false);
-    $('lockNote').textContent = '选自己的名字开始；家长可以在「设置 → 孩子」里添加或改名';
+    if ($('lockNote')) { $('lockNote').textContent = ''; $('lockNote').style.display = 'none'; }
     app.focusDefault();
   }
 

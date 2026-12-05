@@ -1,5 +1,5 @@
-import { lazy, Suspense, useEffect, useReducer, useState } from 'react';
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { lazy, Suspense, useEffect, useReducer, useRef, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import {
@@ -11,6 +11,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { api } from './api';
+import { loadViewPref, saveViewPref, useViewPref } from './lib/view-prefs';
 import BankAutomationPanel from './BankAutomationPanel';
 import {
   activeFilterCount,
@@ -38,12 +39,26 @@ export { answerOf, MathText };
  * 题库管理页。题目多的时候（几千到几万道）不再一次性拉全量：
  * 搜索、筛选、排序、分页都交给设备端 SQL，一次只取一页，浏览器里不再对全库做 filter。
  */
-export default function QuestionBank({ sessionId }: { sessionId: number }) {
+export default function QuestionBank({ sessionId, activeChild, answerRevision }: {
+  sessionId: number;
+  activeChild?: string;
+  answerRevision?: string;
+}) {
   const client = useQueryClient();
-  const [filter, dispatch] = useReducer(filterReducer, defaultFilter);
-  const [page, setPage] = useState(0);
-  const [search, setSearch] = useState('');
-  const [selected, setSelected] = useState<string[]>([]);
+  const [filter, dispatch] = useReducer(
+    filterReducer,
+    defaultFilter,
+    () => loadViewPref('bank.filter', defaultFilter),
+  );
+  const [page, setPage] = useViewPref<number>(
+    'bank.page',
+    0,
+    (v): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0,
+  );
+  const [search, setSearch] = useState(() => filter.search.trim());
+  const lastSearchInput = useRef(filter.search);
+  const [selectedIds, setSelected] = useState<string[]>([]);
+  const [listChild, setListChild] = useState<string>();
   const [drawer, setDrawer] = useState<string | null>(null);
   const [form, setForm] = useState<any>(null);
   const [importing, setImporting] = useState(false);
@@ -52,8 +67,14 @@ export default function QuestionBank({ sessionId }: { sessionId: number }) {
   const [remove, setRemove] = useState<any>(null);
   const [exporting, setExporting] = useState(false);
 
-  // 输入框即时响应，请求防抖 300ms：每敲一个字就扫一遍设备端 SQL 会卡输入
   useEffect(() => {
+    saveViewPref('bank.filter', filter);
+  }, [filter]);
+
+  // 输入框即时响应，请求防抖 300ms：仅在搜索词真正改动时重置页码，刷新恢复时不归零
+  useEffect(() => {
+    if (lastSearchInput.current === filter.search) return;
+    lastSearchInput.current = filter.search;
     const timer = setTimeout(() => {
       setSearch(filter.search.trim());
       setPage(0);
@@ -61,31 +82,66 @@ export default function QuestionBank({ sessionId }: { sessionId: number }) {
     return () => clearTimeout(timer);
   }, [filter.search]);
 
+  const statusFiltered = filter.answerStatus !== 'all';
+  const statusRevision = statusFiltered ? answerRevision : undefined;
   const params = buildQuery(filter, page, search);
   const query = useQuery({
-    queryKey: ['bank', sessionId, params],
+    // 轮询状态只负责触发重查，设备在每次列表请求里决定当前孩子。
+    queryKey: ['bank', sessionId, activeChild, filter.answerStatus, params, statusRevision],
     queryFn: () => api('/api/questions?' + params),
-    placeholderData: keepPreviousData,
+    staleTime: statusFiltered ? 0 : undefined,
+    refetchOnWindowFocus: statusFiltered,
+    placeholderData: (previous, previousQuery) =>
+      !statusFiltered && previousQuery?.queryKey[2] === activeChild && previousQuery?.queryKey[3] === 'all'
+        ? previous
+        : undefined,
   });
+  const fetching = query.isLoading || (statusFiltered && query.isFetching);
+  const pageData = fetching || (statusFiltered && query.isError) ? undefined : query.data;
+  const responseChild: string | undefined = pageData && !query.isPlaceholderData
+    ? pageData.activeChild ?? activeChild
+    : undefined;
+  const childChanged = listChild !== undefined && responseChild !== undefined && listChild !== responseChild;
+  const loading = fetching || childChanged;
+  const selected = loading || !pageData ? [] : selectedIds;
+  const mutationScope = statusFiltered && typeof pageData?.activeChild === 'string'
+    ? '?' + new URLSearchParams({ expectedChild: pageData.activeChild })
+    : '';
+
+  useEffect(() => {
+    if (responseChild !== undefined) setListChild(responseChild);
+    if (childChanged) {
+      setPage(0);
+      setSelected([]);
+      setDrawer(null);
+      setRemove(null);
+    }
+  }, [responseChild, childChanged]);
+
+  useEffect(() => {
+    setSelected([]);
+    setRemove(null);
+  }, [activeChild, statusRevision]);
+
   const metaQuery = useQuery({
     queryKey: ['bank-meta', sessionId],
     queryFn: () => api('/api/questions/meta'),
     staleTime: 30000,
   });
   const meta = metaQuery.data || { banks: [], subjects: [], levels: [], paused: 0, wrong: 0, total: 0 };
-  const items: any[] = query.data?.items || [];
-  const total = query.data?.total || 0;
+  const items: any[] = loading ? [] : pageData?.items || [];
+  const total = loading ? 0 : pageData?.total || 0;
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const current = drawer ? items.find((q: any) => q.id === drawer) || null : null;
 
   // 删到最后一页空了（或者筛选后页数变少）要退回上一页，别停在空白页
   useEffect(() => {
-    if (page > 0 && page >= pages) setPage(pages - 1);
-  }, [page, pages]);
+    if (pageData && !query.isPlaceholderData && !childChanged && page >= pages) setPage(pages - 1);
+  }, [page, pages, pageData, query.isPlaceholderData, childChanged]);
   // 题目被删掉 / 当前页刷新后不在列表里，详情抽屉要自己关掉
   useEffect(() => {
-    if (drawer && !items.some((q: any) => q.id === drawer)) setDrawer(null);
-  }, [items, drawer]);
+    if (pageData && drawer && !items.some((q: any) => q.id === drawer)) setDrawer(null);
+  }, [pageData, items, drawer]);
 
   function invalidate() {
     client.invalidateQueries({ queryKey: ['bank'] });
@@ -94,6 +150,7 @@ export default function QuestionBank({ sessionId }: { sessionId: number }) {
   function change(key: keyof Filter, value: string | boolean) {
     dispatch({ type: 'set', key, value });
     setPage(0);
+    if (key === 'answerStatus') setSelected([]);
   }
   function reset() {
     dispatch({ type: 'reset' });
@@ -137,7 +194,7 @@ export default function QuestionBank({ sessionId }: { sessionId: number }) {
     setSelected(list => (list.includes(id) ? list.filter(x => x !== id) : [...list, id]));
 
   const bulkDelete = useMutation({
-    mutationFn: (ids: string[]) => api('/api/questions/delete', 'POST', { ids }),
+    mutationFn: (ids: string[]) => api('/api/questions/delete' + mutationScope, 'POST', { ids }),
     onSuccess: (r: any) => {
       setSelected([]);
       invalidate();
@@ -147,7 +204,7 @@ export default function QuestionBank({ sessionId }: { sessionId: number }) {
   });
   const bulkPause = useMutation({
     mutationFn: ({ ids, enabled }: { ids: string[]; enabled: boolean }) =>
-      api('/api/questions/pause', 'POST', { ids, enabled }),
+      api('/api/questions/pause' + mutationScope, 'POST', { ids, enabled }),
     onSuccess: (r: any, { enabled }) => {
       setSelected([]);
       invalidate();
@@ -156,7 +213,7 @@ export default function QuestionBank({ sessionId }: { sessionId: number }) {
     onError: (e: any) => toast.error(e.message),
   });
   const deleting = useMutation({
-    mutationFn: (id: string) => api('/api/questions/' + encodeURIComponent(id), 'DELETE'),
+    mutationFn: (id: string) => api('/api/questions/' + encodeURIComponent(id) + mutationScope, 'DELETE'),
     onSuccess: () => {
       setRemove(null);
       setDrawer(null);
@@ -232,7 +289,7 @@ export default function QuestionBank({ sessionId }: { sessionId: number }) {
           <BankActionsBar
             selectedCount={selected.length}
             totalCount={meta.total}
-            loading={query.isLoading}
+            loading={loading}
             exporting={exporting}
             bulkPausePending={bulkPause.isPending}
             bulkDeletePending={bulkDelete.isPending}
@@ -256,7 +313,7 @@ export default function QuestionBank({ sessionId }: { sessionId: number }) {
         total={total}
         page={page}
         pages={pages}
-        loading={query.isLoading}
+        loading={loading}
         hasFilters={hasFilters(filter)}
         selected={selected}
         pausedCount={meta.paused}
@@ -343,7 +400,7 @@ export default function QuestionBank({ sessionId }: { sessionId: number }) {
       )}
 
       <Dialog
-        open={!!remove}
+        open={!!remove && !!pageData && !childChanged}
         onOpenChange={v => {
           if (!v) setRemove(null);
         }}

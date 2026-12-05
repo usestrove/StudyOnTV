@@ -1,9 +1,11 @@
 import type { ComponentType, ReactNode } from 'react';
 import {
   BookOpen,
+  CheckSquare,
   ChevronLeft,
   ChevronRight,
   Globe,
+  MoreHorizontal,
   Plus,
   Search,
   Sparkles,
@@ -12,6 +14,12 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { FieldDescription } from '@/components/ui/field';
 import { Toolbar, ToolbarGroup, ToolbarSeparator } from '@/components/ui/toolbar';
 import QuestionListRows from './QuestionListRows';
@@ -134,9 +142,8 @@ export default function QuestionList(props: Props) {
           </>
         ) : (
           <>
-            <ToolbarGroup>
-              <Count value={total} suffix="道题目" />
-              {pausedCount > 0 && (
+            {pausedCount > 0 && (
+              <ToolbarGroup>
                 <Button
                   size="sm"
                   variant={showAll ? 'secondary' : 'outline'}
@@ -144,8 +151,8 @@ export default function QuestionList(props: Props) {
                 >
                   {showAll ? `隐藏已暂停（${pausedCount}）` : `查看已暂停（${pausedCount}）`}
                 </Button>
-              )}
-            </ToolbarGroup>
+              </ToolbarGroup>
+            )}
             {/* 题库标签：点一下只看这个题库，和「筛选」里的题库条件共用同一个状态；题库会增减，所以横向滚动 */}
             {props.banks.length > 0 && (
               <ToolbarGroup className="min-w-0 flex-1 overflow-x-auto">
@@ -169,24 +176,40 @@ export default function QuestionList(props: Props) {
                 </div>
               </ToolbarGroup>
             )}
-            <ToolbarGroup className="ms-auto">
-              {bankFilter !== 'all' && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={deleteBankPending}
-                  onClick={() => {
-                    if (confirm(`删除整个「${bankFilter}」题库（包含暂停题）？请先导出备份。`)) {
-                      props.onDeleteBank(bankFilter);
-                    }
-                  }}
-                >
-                  删除此题库
-                </Button>
-              )}
-              <Button size="sm" variant="outline" disabled={!items.length} onClick={props.onSelectPage}>
-                选择本页
-              </Button>
+            <ToolbarGroup className="ms-auto shrink-0">
+              <DropdownMenu modal={false}>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    className="size-8"
+                    aria-label="题目列表更多操作"
+                    disabled={!items.length && bankFilter === 'all'}
+                  >
+                    <MoreHorizontal className="size-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem disabled={!items.length} onSelect={props.onSelectPage}>
+                    <CheckSquare className="size-4" />
+                    选择本页
+                  </DropdownMenuItem>
+                  {bankFilter !== 'all' && (
+                    <DropdownMenuItem
+                      variant="destructive"
+                      disabled={deleteBankPending}
+                      onSelect={() => {
+                        if (confirm(`删除整个「${bankFilter}」题库（包含暂停题）？请先导出备份。`)) {
+                          props.onDeleteBank(bankFilter);
+                        }
+                      }}
+                    >
+                      <Trash2 className="size-4" />
+                      删除此题库
+                    </DropdownMenuItem>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
             </ToolbarGroup>
           </>
         )}

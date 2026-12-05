@@ -12,10 +12,15 @@
     state.settingsGate = hash.indexOf('reason=settings') >= 0;
     if (hash.indexOf('#/pair') === 0) return app.pair();
     app.loadState(function (error) {
-      if (error) { app.show('quiz'); $('qText').textContent = error; return; }
+      if (error) { app.show('quiz'); ($('qBody') || $('qText')).textContent = error; if ($('readAloudBtn')) $('readAloudBtn').style.display = 'none'; return; }
       if (state.settingsGate) {
         if (app.isSettingsLockActive()) { app.lock('settings'); return; }
         state.settingsGate = false;
+      }
+      if (!state.settingsGate && hash.indexOf('#/lock') !== 0 && !state.learning.awaitingReview && !state.learning.autoFeedbackPending &&
+          (state.children || []).length > 1 && !state.chosen) {
+        app.chooseChild();
+        return;
       }
       if (app.isHubAvailable() && !state.learning.awaitingReview && !state.learning.autoFeedbackPending && (!state.round || hash.indexOf('#/hub') === 0)) {
         app.renderHub();

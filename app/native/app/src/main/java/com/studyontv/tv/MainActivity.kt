@@ -73,7 +73,7 @@ open class MainActivity : Activity() {
         val summary = CrashDetector.readAndClear(this)
         crashDialog?.dismiss()
         crashDialog = AlertDialog.Builder(this)
-            .setTitle("🚨 上次运行时发生了崩溃")
+            .setTitle("上次运行时发生了崩溃")
             .setMessage(
                 "是否允许上传崩溃日志帮助修复问题？\n\n" +
                 "包含：崩溃调用堆栈、设备型号、Android 版本、应用版本号\n" +
@@ -186,6 +186,7 @@ open class MainActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        InlineVoiceInput.cancel()
         Updater.removeApkReadyListener(onApkReady)
         if (!webReleased) {
             web?.evaluateJavascript("window.SOTV_PAUSE&&SOTV_PAUSE()", null)
@@ -222,13 +223,20 @@ open class MainActivity : Activity() {
             }
             return super.dispatchKeyEvent(event)
         }
+        if (DebugCaptureOverlay.handleRemoteKey(this, event)) return true
         // 手机 / 平板把方向键和回车交给网页输入框，仅拦截返回键给 window.TV.back()
         if (!DeviceBridge.isTv(this) && event.keyCode != KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(event)
         val view = if (!webReleased) web else null
         return remote.handle(view, event) || super.dispatchKeyEvent(event)
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        if (InlineVoiceInput.onPermissionResult(this, requestCode, grantResults)) return
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    }
+
     override fun onDestroy() {
+        InlineVoiceInput.cancel()
         crashDialog?.dismiss()
         crashDialog = null
         val current = web

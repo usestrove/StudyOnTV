@@ -1,12 +1,12 @@
 import { useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { ArchiveRestore, Download, HardDriveDownload, LoaderCircle, Upload } from 'lucide-react';
+import { ArchiveRestore, Download, LoaderCircle, Upload } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/api';
 import { readFileText } from '@/document-import';
+import { browserFileDropAvailable, singleFileDrop } from '@/file-drop';
 import { download } from '@/components/bank/shared';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
 import {
   Dialog,
   DialogContent,
@@ -15,13 +15,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Field, FieldLabel } from '@/components/ui/field';
 import { SettingItem, SettingsCard } from './DeviceSettingsFrame';
 
 export default function DeviceBackupSection() {
   const client = useQueryClient();
-  const [includeQuestions, setIncludeQuestions] = useState(true);
   const [exportingBackup, setExportingBackup] = useState(false);
+  const [readingBackup, setReadingBackup] = useState(false);
   const backupFileRef = useRef<HTMLInputElement>(null);
   const [pendingBackup, setPendingBackup] = useState<{ fileName: string; data: any } | null>(null);
   const [restoreMode, setRestoreMode] = useState<'replace' | 'merge'>('replace');
@@ -30,12 +29,7 @@ export default function DeviceBackupSection() {
     if (exportingBackup) return;
     setExportingBackup(true);
     try {
-      const data = await api(
-        `/api/backup?includeQuestions=${includeQuestions ? 1 : 0}`,
-        'GET',
-        undefined,
-        60000,
-      );
+      const data = await api('/api/backup?includeQuestions=1', 'GET', undefined, 60000);
       const now = new Date();
       const ymd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
       download(data, `studyontv-backup-${ymd}.json`);
@@ -47,10 +41,9 @@ export default function DeviceBackupSection() {
     }
   }
 
-  async function handlePickBackupFile(event: React.ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    if (backupFileRef.current) backupFileRef.current.value = '';
-    if (!file) return;
+  async function readBackupFile(file: File) {
+    if (backupBusy) return;
+    setReadingBackup(true);
     try {
       const text = (await readFileText(file)).replace(/^\uFEFF/, '').trim();
       const parsed = JSON.parse(text);
@@ -61,6 +54,8 @@ export default function DeviceBackupSection() {
       setPendingBackup({ fileName: file.name, data: parsed });
     } catch (error: any) {
       toast.error(error?.message ? `读取备份失败：${error.message}` : '备份文件不是有效的 JSON');
+    } finally {
+      setReadingBackup(false);
     }
   }
 
@@ -93,58 +88,46 @@ export default function DeviceBackupSection() {
     },
     onError: (error: any) => toast.error(error?.message || '恢复备份失败'),
   });
+  const backupBusy = readingBackup || !!pendingBackup || restoreBackup.isPending;
+  const canDrop = browserFileDropAvailable();
 
   return (
     <>
-      <SettingsCard
-        title="数据备份与换机"
-        icon={HardDriveDownload}
-        description="打包孩子档案、规则、记录与题库，换设备可直接恢复。"
-      >
-        <SettingItem
-          title="导出备份"
-          description="导出为 JSON 文件（不含密码与密钥）。"
-          wideControl
-        >
-          <div className="flex flex-wrap items-center justify-end gap-3">
-            <Field orientation="horizontal" className="w-auto gap-2">
-              <Checkbox
-                id="backup-include-questions"
-                checked={includeQuestions}
-                onCheckedChange={checked => setIncludeQuestions(checked === true)}
-              />
-              <FieldLabel htmlFor="backup-include-questions" className="font-normal text-xs">
-                包含题库与配图
-              </FieldLabel>
-            </Field>
-            <Button size="sm" variant="outline" disabled={exportingBackup} onClick={handleExportBackup}>
-              {exportingBackup ? <LoaderCircle className="animate-spin" /> : <Download />}
-              {exportingBackup ? '正在打包…' : '导出备份'}
+      <SettingsCard title="数据备份与换机">
+        <SettingItem title="导出备份">
+          <Button size="sm" variant="outline" disabled={exportingBackup} onClick={handleExportBackup}>
+            {exportingBackup ? <LoaderCircle className="animate-spin" /> : <Download />}
+            {exportingBackup ? '正在打包…' : '导出备份'}
+          </Button>
+        </SettingItem>
+        <SettingItem title="恢复备份">
+          <div
+            className="flex items-center justify-end gap-2 rounded-md data-[file-drag]:bg-accent"
+            {...(canDrop ? singleFileDrop(readBackupFile, backupBusy) : {})}
+          >
+            <input
+              ref={backupFileRef}
+              type="file"
+              accept=".json,application/json,text/plain"
+              tabIndex={-1}
+              className="sr-only"
+              onChange={event => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = '';
+                if (file) void readBackupFile(file);
+              }}
+            />
+            {canDrop && <span className="hidden text-xs text-muted-foreground can-hover:inline">也可拖入</span>}
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={backupBusy}
+              onClick={() => backupFileRef.current?.click()}
+            >
+              {readingBackup ? <LoaderCircle className="animate-spin" /> : <Upload />}
+              {readingBackup ? '正在读取…' : '选择备份文件'}
             </Button>
           </div>
-        </SettingItem>
-        <SettingItem
-          title="恢复备份"
-          description="选择备份 JSON，支持覆盖恢复或合并导入。"
-          wideControl
-        >
-          <input
-            ref={backupFileRef}
-            type="file"
-            accept=".json,application/json,text/plain"
-            tabIndex={-1}
-            className="sr-only"
-            onChange={handlePickBackupFile}
-          />
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={restoreBackup.isPending}
-            onClick={() => backupFileRef.current?.click()}
-          >
-            <Upload />
-            选择备份文件
-          </Button>
         </SettingItem>
       </SettingsCard>
 

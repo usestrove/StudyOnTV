@@ -38,9 +38,6 @@ internal class AdbWizardViews(
     val rootView: View
     private lateinit var mainScroll: ScrollView
     private var selectedBrandIdx = 0
-    private var guideExpanded = false
-    private lateinit var guideToggleView: TextView
-    private lateinit var guideBody: LinearLayout
     private lateinit var brandTabsRow: LinearLayout
     private lateinit var guideStepsView: TextView
     private lateinit var guideTipView: TextView
@@ -96,16 +93,12 @@ internal class AdbWizardViews(
     private fun buildRoot(prefillIp: String): View {
         val outer = col { setBackgroundColor(p.bg) }
         outer.addView(buildTopBar())
-        outer.addView(View(activity).apply {
-            setBackgroundColor(p.border)
-            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 1)
-        })
 
         mainScroll = ScrollView(activity).apply {
             isFillViewport = true
             layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f)
         }
-        val content = col { setPadding(dp(16), dp(14), dp(16), dp(32)) }
+        val content = col { setPadding(dp(16), dp(8), dp(16), dp(32)) }
         content.addView(buildBrandGuideCard())
         content.addView(ParentUi.sectionTitle(activity, p, "目标设备"))
         content.addView(buildTargetCard(prefillIp))
@@ -118,38 +111,23 @@ internal class AdbWizardViews(
     }
 
     private fun buildTopBar(): LinearLayout = row(center = true) {
-        setBackgroundColor(p.surface)
-        val pad = dp(10)
-        setPadding(pad, pad, pad, pad)
-        addView(label("←", 20f, p.textPrimary, bold = true).apply {
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { callbacks.onBack() }
+        setBackgroundColor(p.bg)
+        setPadding(dp(16), dp(12), dp(16), dp(8))
+        addView(ParentUi.circleBackButton(activity, p) { callbacks.onBack() })
+        addView(label("无线安装", 16.5f, p.textPrimary, bold = true).apply {
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
         })
-        addView(label("无线安装 / 修权限", 16.5f, p.textPrimary, bold = true).apply {
-            setPadding(dp(4), 0, 0, 0)
-        })
+        addView(ParentUi.spacer(activity, heightDp = 1, widthDp = 36))
     }
 
     private fun buildBrandGuideCard(): LinearLayout {
         val guideCard = ParentUi.card(activity, p, paddingDp = 12)
-        guideToggleView = label("▸ 如何开启设备调试？", 13.5f, p.textSecondary, bold = true).apply {
-            isClickable = true
-            isFocusable = true
-            setPadding(dp(2), dp(2), dp(2), dp(2))
-            setOnClickListener {
-                guideExpanded = !guideExpanded
-                renderGuideVisibility()
-            }
-        }
-        guideCard.addView(guideToggleView)
-        guideBody = col {
-            visibility = View.GONE
-            setPadding(0, dp(10), 0, 0)
-        }
+        guideCard.addView(label("如何开启设备调试", 13.5f, p.textSecondary, bold = true).apply {
+            setPadding(dp(2), dp(2), dp(2), dp(10))
+        })
         brandTabsRow = row()
-        guideBody.addView(HorizontalScrollView(activity).apply {
+        guideCard.addView(HorizontalScrollView(activity).apply {
             isHorizontalScrollBarEnabled = false
             addView(brandTabsRow)
         })
@@ -157,34 +135,15 @@ internal class AdbWizardViews(
             setPadding(0, dp(10), 0, dp(4))
         }
         guideTipView = label(sizeSp = 12f, color = p.textMuted, lineMult = 1.25f)
-        guideBody.addView(guideStepsView)
-        guideBody.addView(guideTipView)
-        guideCard.addView(guideBody)
+        guideCard.addView(guideStepsView)
+        guideCard.addView(guideTipView)
         return guideCard
-    }
-
-    private fun renderGuideVisibility() {
-        guideToggleView.text = if (guideExpanded) "▾ 如何开启设备调试？" else "▸ 如何开启设备调试？"
-        guideBody.visibility = if (guideExpanded) View.VISIBLE else View.GONE
     }
 
     private fun buildTargetCard(prefillIp: String): LinearLayout {
         val targetCard = ParentUi.card(activity, p, paddingDp = 14)
-        scanAdbBtn = ParentUi.tintedButton(activity, p.accentSoft, p.accentText, "扫描设备") {
-            callbacks.onScanAdb()
-        }
-        scanAdbStatus = label(sizeSp = 12f, color = p.textMuted).apply {
-            layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
-        }
-        targetCard.addView(row(center = true) {
-            addView(scanAdbBtn)
-            addView(ParentUi.spacer(activity, 1, 10))
-            addView(scanAdbStatus)
-        })
-        candidatesContainer = col { setPadding(0, dp(8), 0, 0) }
-        targetCard.addView(candidatesContainer)
         targetCard.addView(label("设备 IP", 12f, p.textMuted).apply {
-            setPadding(0, dp(8), 0, dp(4))
+            setPadding(0, 0, 0, dp(6))
         })
         ipInput = EditText(activity).apply {
             hint = "如 192.168.31.66"
@@ -196,8 +155,23 @@ internal class AdbWizardViews(
             setHintTextColor(p.textMuted)
             setPadding(dp(12), dp(10), dp(12), dp(10))
             background = ParentUi.roundedBg(activity, p.surfaceAlt, radiusDp = 10, strokeColor = p.border)
+            layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
         }
-        targetCard.addView(ipInput)
+        scanAdbBtn = ParentUi.tintedButton(activity, p.accentSoft, p.accentText, "扫描设备") {
+            callbacks.onScanAdb()
+        }
+        targetCard.addView(row(center = true) {
+            addView(ipInput)
+            addView(ParentUi.spacer(activity, 1, 8))
+            addView(scanAdbBtn)
+        })
+        scanAdbStatus = label(sizeSp = 12f, color = p.textMuted).apply {
+            visibility = View.GONE
+            setPadding(0, dp(6), 0, 0)
+        }
+        targetCard.addView(scanAdbStatus)
+        candidatesContainer = col { setPadding(0, dp(4), 0, 0) }
+        targetCard.addView(candidatesContainer)
         return targetCard
     }
 
@@ -357,6 +331,7 @@ internal class AdbWizardViews(
     fun setScanningState(scanning: Boolean, statusText: String, clearCandidates: Boolean = false) {
         scanAdbBtn.isEnabled = !scanning
         scanAdbStatus.text = statusText
+        scanAdbStatus.visibility = if (statusText.isBlank()) View.GONE else View.VISIBLE
         if (clearCandidates) candidatesContainer.removeAllViews()
     }
 
@@ -403,16 +378,35 @@ internal class AdbWizardViews(
         stepsContainer.removeAllViews()
         for (id in stepOrder) {
             val s = stepMap[id] ?: continue
-            val (icon, color) = when (s.state) {
-                TvProvisioner.StepState.RUNNING -> "⏳" to p.accentText
-                TvProvisioner.StepState.OK -> "✅" to p.textPrimary
-                TvProvisioner.StepState.WARN -> "⚠️" to p.amber
-                TvProvisioner.StepState.FAIL -> "❌" to p.red
+            val badgeText: String
+            val badgeBg: Int
+            val badgeFg: Int
+            val titleColor: Int
+            when (s.state) {
+                TvProvisioner.StepState.RUNNING -> {
+                    badgeText = "进行中"; badgeBg = p.accentSoft; badgeFg = p.accentText; titleColor = p.accentText
+                }
+                TvProvisioner.StepState.OK -> {
+                    badgeText = "完成"; badgeBg = p.greenSoft; badgeFg = p.green; titleColor = p.textPrimary
+                }
+                TvProvisioner.StepState.WARN -> {
+                    badgeText = "注意"; badgeBg = p.amberSoft; badgeFg = p.amber; titleColor = p.amber
+                }
+                TvProvisioner.StepState.FAIL -> {
+                    badgeText = "失败"; badgeBg = p.redSoft; badgeFg = p.red; titleColor = p.red
+                }
             }
             val row = col { setPadding(0, dp(5), 0, dp(5)) }
-            row.addView(label("$icon  ${s.title}", 13.5f, color, bold = s.state == TvProvisioner.StepState.RUNNING))
+            val line = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            line.addView(ParentUi.badge(activity, badgeText, badgeBg, badgeFg))
+            line.addView(ParentUi.spacer(activity, 1, 8))
+            line.addView(label(s.title, 13.5f, titleColor, bold = s.state == TvProvisioner.StepState.RUNNING))
+            row.addView(line)
             if (s.detail.isNotBlank()) {
-                row.addView(label(s.detail, 12f, p.textMuted).apply { setPadding(dp(24), dp(2), 0, 0) })
+                row.addView(label(s.detail, 12f, p.textMuted).apply { setPadding(dp(4), dp(3), 0, 0) })
             }
             stepsContainer.addView(row)
         }
