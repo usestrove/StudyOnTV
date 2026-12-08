@@ -170,6 +170,23 @@ internal object UpdateDownload {
         InstallStateStore.clear()
     }
 
+    /** 家长在安装器卡住或确认页丢失时主动取消等待，安全放弃本次追踪会话并解锁重试（#232）。 */
+    fun cancelPendingInstall(ctx: Context): Pair<Int, JSONObject> {
+        if (LocalOnlyGuard.enabled) return 403 to JSONObject().put("error", "纯本地版本不支持在线更新")
+        val appCtx = ctx.applicationContext ?: ctx
+        val cur = currentInstallSnapshot()
+        if (cur.state == "downloading") {
+            return 409 to JSONObject().put("error", "安装包正在下载中，请稍候")
+        }
+        InstallStateStore.abandonTrackedSession(appCtx)
+        cancelInstallReadyNotification(appCtx)
+        Prefs.setUpdateInProgress(appCtx, false)
+        Prefs.setUpdateInstallError(appCtx, "")
+        resetInstallState()
+        Diag.info("Install", "pending install cancelled by parent (prevState=${cur.state} target=${cur.version})")
+        return 200 to Updater.status(appCtx)
+    }
+
     fun updateInstallState(
         state: String,
         progress: Int,
@@ -218,6 +235,8 @@ internal object UpdateDownload {
             resetInstallState()
         } else {
             updateInstallState("error", 100, message.ifBlank { "安装失败" }, cur.version, nowMs, waitingUser = false)
+            // 失败或取消后，旧会话不能再被用来恢复等待确认状态。
+            InstallStateStore.clearSessionId()
         }
     }
 
