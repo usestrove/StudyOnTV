@@ -2,6 +2,7 @@ import { t } from '@/i18n';
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  BellRing,
   ChevronRight,
   ClipboardCheck,
   LockKeyhole,
@@ -11,6 +12,8 @@ import {
 import { toast } from 'sonner';
 import { api } from './api';
 import RemoteActionDialog, { type CustomRemoteAction } from './components/remote/RemoteActionDialog';
+import ReminderDialog from './components/remote/ReminderDialog';
+import HomeActionNotices from './components/remote/HomeActionNotices';
 import RemoteSummaryCard from './components/remote/RemoteSummaryCard';
 import { defaults } from './schema';
 import { Badge } from '@/components/ui/badge';
@@ -42,10 +45,23 @@ const reasonText: Record<string, string> = {
   get timeup() { return t('remote.t118'); },
   get rest() { return t('remote.t119'); },
   get feedback() { return t('remote.t120'); },
+  get app_restricted() { return t('rules.appAccessLabel'); },
   get ''() { return t('remote.t121'); },
 };
 
-export default function RemotePage({ state, sessionId }: { state: any; sessionId: number }) {
+export default function RemotePage({
+  state,
+  sessionId,
+  device,
+  update,
+  localOnly,
+}: {
+  state: any;
+  sessionId: number;
+  device?: any;
+  update?: any;
+  localOnly?: boolean;
+}) {
   const client = useQueryClient();
   const reviews = useQuery({
     queryKey: ['reviews', sessionId],
@@ -115,6 +131,7 @@ export default function RemotePage({ state, sessionId }: { state: any; sessionId
 
   const [adjustSign, setAdjustSign] = useState(1);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [reminderOpen, setReminderOpen] = useState(false);
   const [custom, setCustom] = useState<CustomRemoteAction | null>(null);
 
   function submitCustom() {
@@ -186,6 +203,14 @@ export default function RemotePage({ state, sessionId }: { state: any; sessionId
 
   return (
     <div className="space-y-4 pb-6">
+      <HomeActionNotices
+        supervisionEnabled={supervisionEnabled}
+        questionCount={state?.questions}
+        device={device}
+        update={update}
+        localOnly={localOnly}
+      />
+
       <div className="grid grid-cols-2 rounded-xl bg-secondary p-1" role="tablist" aria-label={t('remote.t140')}>
         <button
           type="button"
@@ -256,6 +281,13 @@ export default function RemotePage({ state, sessionId }: { state: any; sessionId
           <SlidersHorizontal className="size-[18px] shrink-0 text-foreground/75" />
           <span className="min-w-0 flex-1 text-[15px]">{t('common.t005')}</span>
           <span className="truncate text-sm text-muted-foreground">{planSummary}</span>
+          <ChevronRight className="size-4 shrink-0 text-muted-foreground/60" />
+        </button>
+        <div className="ms-12 h-px bg-border/80" />
+        <button type="button" onClick={() => setReminderOpen(true)} className="flex w-full items-center gap-3.5 px-4 py-3.5 text-left transition-colors active:bg-accent">
+          <BellRing className="size-[18px] shrink-0 text-foreground/75" />
+          <span className="min-w-0 flex-1 text-[15px]">{t('reminder.entryTitle')}</span>
+          <span className="truncate text-sm text-muted-foreground">{t('reminder.entryHint')}</span>
           <ChevronRight className="size-4 shrink-0 text-muted-foreground/60" />
         </button>
 
@@ -356,6 +388,7 @@ export default function RemotePage({ state, sessionId }: { state: any; sessionId
         onChangeAdjustSign={setAdjustSign}
         onSubmit={submitCustom}
       />
+      <ReminderDialog open={reminderOpen} onOpenChange={setReminderOpen} />
     </div>
   );
 }

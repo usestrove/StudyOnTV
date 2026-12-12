@@ -16,6 +16,7 @@ internal fun LanServer.registerQuizRoutes() {
             .put("children", store.children()).put("activeChild", store.activeChild())
             .put("speech", JSONObject().put("autoRead", speech.optBoolean("autoRead"))
                 .put("readScope", speech.optString("readScope", "question")))
+        GateService.restrictedAppInfo(context)?.let { page.put("restrictedApp", it) }
         if (ctx.query["study"] == "1" || !config.optBoolean("supervisionEnabled", true) ||
             learning.optBoolean("free")) {
             page.put("study", store.studySummary())
@@ -36,7 +37,9 @@ internal fun LanServer.registerQuizRoutes() {
             .put("children", store.children()).put("activeChild", store.activeChild())
             .put("speech", JSONObject()
                 .put("autoRead", SpeechReader.settings(store).optBoolean("autoRead"))
-                .put("readScope", SpeechReader.settings(store).optString("readScope", "question"))))
+                .put("readScope", SpeechReader.settings(store).optString("readScope", "question"))).apply {
+                GateService.restrictedAppInfo(context)?.let { put("restrictedApp", it) }
+            })
     }
     router.get("/api/analytics") { ctx ->
         DeviceRuntime.learning.flushUsage()
@@ -77,6 +80,7 @@ internal fun LanServer.registerQuizRoutes() {
             )
         }
         DeviceRuntime.learning.switchChild(targetId)
+        UsageTelemetrySummary.record(store, "child_switch")
         GateService.refreshNow()
         json(ctx, 200, JSONObject().put("ok", true).put("items", store.children())
             .put("active", store.activeChild()))

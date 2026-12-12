@@ -16,7 +16,7 @@ internal fun LocalStore.configImpl(child: String): JSONObject {
         .put("coverageFirst", true)
         // 新题优先：一次都没出过的题排在前面（#230，默认关）
         .put("newFirst", false)
-        .put("playMode", "round").put("extraEnabled", true).put("shuffleOptions", false)
+        .put("playMode", "round").put("extraEnabled", true).put("shuffleOptions", true)
         .put("showCountdown", true).put("countdownPosition", "top-right")
         .put("wrongThreshold", 3).put("extraQuestions", 2)
         .put("difficultyRewardEnabled", false)
@@ -32,6 +32,7 @@ internal fun LocalStore.configImpl(child: String): JSONObject {
         .put("trafficAssistEnabled", false).put("backgroundAnchorEnabled", true)
         .put("forceFullscreenGate", false)
         .put("watchWhitelist", JSONArray()).put("allowQuizUnlock", false)
+        .put("appAccessMode", AppAccessPolicy.MODE_NONE).put("restrictedApps", JSONArray())
         .put("learningContent", "quiz").put("educationalVideos", JSONArray()).put("videoMinutes", 1)
         .put("quizBanks", JSONArray())
         .put("quizSubjects", JSONArray()).put("quizLevels", JSONArray())
@@ -40,7 +41,11 @@ internal fun LocalStore.configImpl(child: String): JSONObject {
         .put("timezone", "")
         .put("version", 1)
     val saved = try { JSONObject(rawGet(scoped("config", child), "{}")) } catch (_: Exception) { JSONObject() }
+    val legacySpeech = try { JSONObject(rawGet("speech_settings", "{}")) } catch (_: Exception) { JSONObject() }
+    val (resolvedAutoRead, resolvedReadScope) = SpeechSettings.resolveChildReadingPrefs(saved, legacySpeech)
+    defaults.put("autoRead", resolvedAutoRead).put("readScope", resolvedReadScope)
     saved.keys().forEach { defaults.put(it, saved.get(it)) }
+    defaults.put("autoRead", resolvedAutoRead).put("readScope", resolvedReadScope)
     defaults.put("theme", when (defaults.optString("theme")) { "light", "daylight" -> "light"; "system" -> "system"; "dark", "midnight", "nord", "amber" -> "dark"; else -> if (BuildConfig.FLAVOR == "tv") "dark" else "system" })
     defaults.put("language", AppLocale.normalizeSetting(defaults.optString("language", Prefs.language(appContext))))
     // 历史版本把中文默认鼓励语直接写进了 config：未改动的旧默认归一化为空数组，以便随界面语言自动切换
@@ -71,6 +76,7 @@ internal fun LocalStore.configImpl(child: String): JSONObject {
         defaults.put("spacedScope", "all")
     }
     defaults.put("countdownPosition", CountdownOverlay.normalizePosition(defaults.optString("countdownPosition")))
+    defaults.put("appAccessMode", AppAccessPolicy.normalizeMode(defaults.optString("appAccessMode")))
     defaults.put("gradeSubjects", LocalStore.normalizeGradeSubjects(defaults.optJSONObject("gradeSubjects")))
     val snapshot = defaults.toString()
     configCache[child] = snapshot
@@ -203,6 +209,17 @@ internal fun LocalStore.saveConfigImpl(input: JSONObject): JSONObject {
         WatchWhitelist.normalize((0 until raw.length()).map { raw.optString(it) }).forEach { clean.put(it) }
         next.put("watchWhitelist", clean)
     }
+    if (input.has("appAccessMode")) {
+        val mode = input.optString("appAccessMode").trim()
+        require(mode in AppAccessPolicy.VALID_MODES) { "未知应用访问限制模式" }
+        next.put("appAccessMode", mode)
+    }
+    if (input.has("restrictedApps")) {
+        val raw = input.optJSONArray("restrictedApps") ?: throw IllegalArgumentException("应用限制名单格式不正确")
+        val clean = JSONArray()
+        WatchWhitelist.normalize((0 until raw.length()).map { raw.optString(it) }).forEach { clean.put(it) }
+        next.put("restrictedApps", clean)
+    }
     require(next.optString("learningContent", "quiz") == "quiz" || next.getJSONArray("educationalVideos").length() > 0) { "视频学习模式需要添加视频地址" }
     if (input.has("playMode")) {
         require(input.getString("playMode") in listOf("round", "streak", "practice", "count")) { "未知玩法" }
@@ -223,9 +240,14 @@ internal fun LocalStore.saveConfigImpl(input: JSONObject): JSONObject {
         "difficultyRewardEnabled", "allDay", "spacedRepetitionEnabled", "blockSettingsDuringControl",
         "shuffleOptions", "showCountdown", "dailyLimitEnabled", "roundsLimitEnabled", "restEnabled",
         "childSelectLevel", "trafficAssistEnabled", "backgroundAnchorEnabled", "forceFullscreenGate",
-        "wrongFirst", "wrongAnswerNext", "allowQuizUnlock"
+        "wrongFirst", "wrongAnswerNext", "allowQuizUnlock", "autoRead"
     ).forEach {
         if (input.has(it)) next.put(it, input.getBoolean(it))
+    }
+    if (input.has("readScope")) {
+        val scope = input.optString("readScope", "question")
+        require(scope in SpeechReader.READ_SCOPES) { "未知朗读内容" }
+        next.put("readScope", scope)
     }
     for (key in listOf("praisePhrases", "encouragePhrases")) if (input.has(key)) {
         val raw = input.getJSONArray(key)
