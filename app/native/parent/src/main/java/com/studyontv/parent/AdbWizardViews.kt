@@ -1,12 +1,16 @@
 package com.studyontv.parent
 
 import android.app.Activity
+import android.content.Context
 import android.graphics.Typeface
 import android.text.InputType
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -38,9 +42,11 @@ internal class AdbWizardViews(
     val rootView: View
     private lateinit var mainScroll: ScrollView
     private var selectedBrandIdx = 0
+    private var guideExpanded = false
+    private lateinit var guideArrowView: TextView
+    private lateinit var guideBody: LinearLayout
     private lateinit var brandTabsRow: LinearLayout
     private lateinit var guideStepsView: TextView
-    private lateinit var guideTipView: TextView
     private lateinit var ipInput: EditText
     private lateinit var scanAdbBtn: TextView
     private lateinit var scanAdbStatus: TextView
@@ -98,7 +104,7 @@ internal class AdbWizardViews(
             isFillViewport = true
             layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f)
         }
-        val content = col { setPadding(dp(16), dp(8), dp(16), dp(32)) }
+        val content = col { setPadding(dp(16), dp(8), dp(16), dp(20)) }
         content.addView(buildBrandGuideCard())
         content.addView(ParentUi.sectionTitle(activity, p, activity.getString(R.string.adb_section_target)))
         content.addView(buildTargetCard(prefillIp))
@@ -107,36 +113,70 @@ internal class AdbWizardViews(
         content.addView(buildProgressCard())
         mainScroll.addView(content)
         outer.addView(mainScroll)
+        outer.addView(ParentUi.hairline(activity, p))
+        outer.addView(buildBottomBar())
         return outer
+    }
+
+    private fun buildBottomBar(): LinearLayout = col {
+        setBackgroundColor(p.bg)
+        setPadding(dp(16), dp(10), dp(16), dp(14))
+        startBtn = ParentUi.primaryButton(activity, p, activity.getString(R.string.adb_btn_start_install)) {
+            callbacks.onStartProvisioning()
+        }.apply {
+            minHeight = dp(48)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
+        }
+        addView(startBtn)
     }
 
     private fun buildTopBar(): LinearLayout = row(center = true) {
         setBackgroundColor(p.bg)
-        setPadding(dp(16), dp(12), dp(16), dp(8))
+        setPadding(dp(16), dp(10), dp(16), dp(8))
         addView(ParentUi.circleBackButton(activity, p) { callbacks.onBack() })
         addView(label(activity.getString(R.string.adb_title), 16.5f, p.textPrimary, bold = true).apply {
             gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
         })
-        addView(ParentUi.spacer(activity, heightDp = 1, widthDp = 36))
+        addView(ParentUi.spacer(activity, heightDp = 1, widthDp = 44))
     }
 
     private fun buildBrandGuideCard(): LinearLayout {
         val guideCard = ParentUi.card(activity, p, paddingDp = 12)
-        guideCard.addView(label(activity.getString(R.string.adb_guide_title), 13.5f, p.textSecondary, bold = true).apply {
-            setPadding(dp(2), dp(2), dp(2), dp(10))
-        })
+        guideArrowView = label("▸", 14f, p.textMuted)
+        val header = row(center = true) {
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(2), dp(4), dp(2), dp(4))
+            background = ParentUi.roundedBg(activity, android.graphics.Color.TRANSPARENT, radiusDp = 8, clickable = true)
+            addView(label(activity.getString(R.string.adb_guide_title), 13.5f, p.textSecondary, bold = true).apply {
+                layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
+            })
+            addView(guideArrowView)
+            setOnClickListener {
+                guideExpanded = !guideExpanded
+                renderBrandGuide()
+            }
+        }
+        guideCard.addView(header)
+        guideBody = col {
+            visibility = View.GONE
+            setPadding(0, dp(10), 0, 0)
+        }
         brandTabsRow = row()
-        guideCard.addView(HorizontalScrollView(activity).apply {
+        guideBody.addView(HorizontalScrollView(activity).apply {
             isHorizontalScrollBarEnabled = false
             addView(brandTabsRow)
         })
         guideStepsView = label(sizeSp = 13f, color = p.textPrimary, lineMult = 1.35f).apply {
             setPadding(0, dp(10), 0, dp(4))
         }
-        guideTipView = label(sizeSp = 12f, color = p.textMuted, lineMult = 1.25f)
-        guideCard.addView(guideStepsView)
-        guideCard.addView(guideTipView)
+        guideBody.addView(guideStepsView)
+        guideCard.addView(guideBody)
         return guideCard
     }
 
@@ -148,8 +188,9 @@ internal class AdbWizardViews(
         ipInput = EditText(activity).apply {
             hint = activity.getString(R.string.adb_ip_hint)
             setText(prefillIp)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            imeOptions = EditorInfo.IME_ACTION_DONE
             textSize = 15f
             setTextColor(p.textPrimary)
             setHintTextColor(p.textMuted)
@@ -159,6 +200,9 @@ internal class AdbWizardViews(
         }
         scanAdbBtn = ParentUi.tintedButton(activity, p.accentSoft, p.accentText, activity.getString(R.string.adb_scan_btn)) {
             callbacks.onScanAdb()
+        }.apply {
+            isSingleLine = true
+            minHeight = dp(44)
         }
         targetCard.addView(row(center = true) {
             addView(ipInput)
@@ -208,11 +252,6 @@ internal class AdbWizardViews(
         }
         apkSourceBox.addView(localApkInfoView)
         modeCard.addView(apkSourceBox)
-        modeCard.addView(ParentUi.spacer(activity, 14))
-        startBtn = ParentUi.primaryButton(activity, p, activity.getString(R.string.adb_btn_start_install)) {
-            callbacks.onStartProvisioning()
-        }
-        modeCard.addView(startBtn)
         return modeCard
     }
 
@@ -275,6 +314,9 @@ internal class AdbWizardViews(
     fun currentIpInput(): String = ipInput.text?.toString().orEmpty()
 
     fun renderBrandGuide() {
+        guideArrowView.text = if (guideExpanded) "▾" else "▸"
+        guideBody.visibility = if (guideExpanded) View.VISIBLE else View.GONE
+        if (!guideExpanded) return
         brandTabsRow.removeAllViews()
         for ((idx, g) in BrandGuides.ALL.withIndex()) {
             val active = idx == selectedBrandIdx
@@ -287,8 +329,6 @@ internal class AdbWizardViews(
         }
         val current = BrandGuides.ALL[selectedBrandIdx]
         guideStepsView.text = current.steps.mapIndexed { i, s -> "${i + 1}. $s" }.joinToString("\n")
-        guideTipView.visibility = if (current.tip.isBlank()) View.GONE else View.VISIBLE
-        guideTipView.text = current.tip
     }
 
     fun renderModeAndSource(
@@ -349,6 +389,8 @@ internal class AdbWizardViews(
     }
 
     fun beginProgress() {
+        (activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+            ?.hideSoftInputFromWindow(ipInput.windowToken, 0)
         progressCard.visibility = View.VISIBLE
         approvalBanner.visibility = View.GONE
         summaryBox.visibility = View.GONE

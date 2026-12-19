@@ -20,9 +20,10 @@ class LearningEngine(
         internal data class UsageDeduction(
             val freeQuotaConsumed: Long,
             val bootQuotaConsumed: Long,
-            val creditConsumed: Long
+            val creditConsumed: Long,
+            val goalFreeConsumed: Long = 0L
         ) {
-            val totalConsumed: Long get() = freeQuotaConsumed + bootQuotaConsumed + creditConsumed
+            val totalConsumed: Long get() = freeQuotaConsumed + bootQuotaConsumed + creditConsumed + goalFreeConsumed
         }
 
         internal fun planUsageDeduction(
@@ -31,8 +32,9 @@ class LearningEngine(
             freeQuotaMs: Long,
             bootQuotaMs: Long,
             creditMs: Long,
-            maxSingleMs: Long = MAX_SINGLE_CONSUME_MS
-        ): UsageDeduction = planUsageDeductionImpl(requestedMs, availableMs, freeQuotaMs, bootQuotaMs, creditMs, maxSingleMs)
+            maxSingleMs: Long = MAX_SINGLE_CONSUME_MS,
+            dailyGoalDone: Boolean = false
+        ): UsageDeduction = planUsageDeductionImpl(requestedMs, availableMs, freeQuotaMs, bootQuotaMs, creditMs, maxSingleMs, dailyGoalDone)
 
         internal data class FlashcardRatePlan(
             val quality: Int,
@@ -42,6 +44,25 @@ class LearningEngine(
             val updatedRatedIds: List<String>,
             val updatedCorrectIds: List<String>,
             val deckSize: Int
+        )
+
+        internal enum class StartAction { PROCEED, BLOCKED, FREE, REVIEWED, WATCHING }
+
+        internal data class StartDecision(val action: StartAction, val voluntary: Boolean = false)
+
+        internal fun planStartDecision(
+            supervision: Boolean,
+            playMode: String,
+            explicitStudy: Boolean,
+            free: Boolean,
+            reason: String,
+            remainingSeconds: Long,
+            freeQuotaSeconds: Long,
+            dailyGoalDone: Boolean,
+            hasGradedReviewFeedback: Boolean
+        ): StartDecision = planStartDecisionImpl(
+            supervision, playMode, explicitStudy, free, reason,
+            remainingSeconds, freeQuotaSeconds, dailyGoalDone, hasGradedReviewFeedback
         )
 
         internal fun planFlashcardRate(round: JSONObject?, roundId: String, qid: String, quality: Int): FlashcardRatePlan =
@@ -73,13 +94,38 @@ class LearningEngine(
         internal fun hasUsableWatchQuota(remainingMs: Long, freeQuotaMs: Long): Boolean =
             hasUsableWatchQuotaImpl(remainingMs, freeQuotaMs)
 
+        internal fun isDailyGoalDone(targetQuestions: Int, todayCorrect: Int): Boolean =
+            isDailyGoalDoneImpl(targetQuestions, todayCorrect)
+
+        internal fun resolveStatusReason(
+            supervision: Boolean,
+            locked: Boolean,
+            free: Boolean,
+            restMs: Long,
+            holdMs: Long,
+            usedMs: Long,
+            dailyLimitMs: Long,
+            scheduleMode: String,
+            inWindow: Boolean,
+            dailyGoalDone: Boolean,
+            freeQuotaMs: Long,
+            roundsLimitEnabled: Boolean,
+            rounds: Int,
+            roundsPerDay: Int,
+            remainingMs: Long
+        ): String = resolveStatusReasonImpl(
+            supervision, locked, free, restMs, holdMs, usedMs, dailyLimitMs,
+            scheduleMode, inWindow, dailyGoalDone, freeQuotaMs, roundsLimitEnabled, rounds, roundsPerDay, remainingMs
+        )
+
         internal fun computeCanExit(
             supervision: Boolean,
             reason: String,
             remainingMs: Long,
             freeQuotaMs: Long,
-            free: Boolean
-        ): Boolean = computeCanExitImpl(supervision, reason, remainingMs, freeQuotaMs, free)
+            free: Boolean,
+            dailyGoalDone: Boolean = false
+        ): Boolean = computeCanExitImpl(supervision, reason, remainingMs, freeQuotaMs, free, dailyGoalDone)
 
         internal fun findNextAvailableSlotMillis(
             slots: List<String>,

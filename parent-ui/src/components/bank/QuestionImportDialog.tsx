@@ -4,7 +4,7 @@ import {useMutation,useQueryClient} from '@tanstack/react-query';
 import {Upload} from 'lucide-react';
 import {toast} from 'sonner';
 import {Button} from '@/components/ui/button';
-import {Dialog,DialogContent,DialogDescription,DialogFooter,DialogHeader,DialogTitle} from '@/components/ui/dialog';
+import {Dialog,DialogContent,DialogFooter,DialogHeader,DialogTitle} from '@/components/ui/dialog';
 import {FieldDescription,FieldGroup} from '@/components/ui/field';
 import {Input} from '@/components/ui/input';
 import {Textarea} from '@/components/ui/textarea';
@@ -17,14 +17,15 @@ import {Field} from './shared';
 import type {BankMeta} from './QuestionFilters';
 
 /** 导入题库：JSON / Word / PDF / 纯文本，导入成功后刷新题库页 */
-export default function QuestionImportDialog({open,onOpenChange,meta,onImported}:{
+export default function QuestionImportDialog({open,onOpenChange,meta,defaultBank,onImported}:{
  open:boolean;
  onOpenChange:(open:boolean)=>void;
  meta:BankMeta;
- onImported:(message:string)=>void;
+ defaultBank?:string;
+ onImported:(message:string,importedBanks?:string[])=>void;
 }){
  const client=useQueryClient();
- const [importBank,setImportBank]=useState('默认题库');
+ const [importBank,setImportBank]=useState(defaultBank||'默认题库');
  const [importSubject,setImportSubject]=useState('');
  const [importLevel,setImportLevel]=useState('');
  const [text,setText]=useState('');
@@ -33,7 +34,7 @@ export default function QuestionImportDialog({open,onOpenChange,meta,onImported}
  const [parsedCount,setParsedCount]=useState<number|null>(null);
  const file=useRef<HTMLInputElement>(null);
  // 每次打开都从空白开始，避免上次粘的 JSON 被重复导入
- useEffect(()=>{if(open){setText('');setFileName('');setParsedCount(null);}},[open]);
+ useEffect(()=>{if(open){setImportBank(defaultBank||'默认题库');setText('');setFileName('');setParsedCount(null);}},[open,defaultBank]);
  const trimmed=text.replace(/^\uFEFF/,'').trim();
  const isJson=trimmed.startsWith('{')||trimmed.startsWith('[');
  const needsParse=!!trimmed&&!isJson;
@@ -41,12 +42,13 @@ export default function QuestionImportDialog({open,onOpenChange,meta,onImported}
  const pendingIssues=useRef<{index:number,reason:string}[]>([]);
  const importing=useMutation({
   mutationFn:(items:any[])=>api('/api/questions','POST',{items},60000),
-  onSuccess:(r:any)=>{
+  onSuccess:(r:any,items:any[])=>{
    client.invalidateQueries({queryKey:['bank']});
    client.invalidateQueries({queryKey:['bank-meta']});
    client.invalidateQueries({queryKey:['analytics']});
    onOpenChange(false);
-   onImported(t('bank.t252', { p1: r.added }));
+   const importedBanks=Array.from(new Set(items.map((q:any)=>String(q?.bank||'').trim()||'默认题库')));
+   onImported(t('bank.t252', { p1: r.added }),importedBanks);
    const skipped=pendingIssues.current;pendingIssues.current=[];
    if(skipped.length){
     const shown=skipped.slice(0,3).map(i=>t('bank.t253', { p1: i.index, p2: i.reason })).join('；');
@@ -99,7 +101,6 @@ export default function QuestionImportDialog({open,onOpenChange,meta,onImported}
   >
    <DialogHeader className="border-b px-5 py-4">
     <DialogTitle>{t('bank.t261')}</DialogTitle>
-
    </DialogHeader>
    <div className="min-h-0 overflow-y-auto px-5 py-4">
     <FieldGroup className="gap-4">

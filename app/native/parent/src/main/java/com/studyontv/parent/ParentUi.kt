@@ -158,16 +158,6 @@ object ParentUi {
             background = roundedBg(context, p.surface, radiusDp = 16, strokeColor = if (p.isDark) p.border else null)
         }
 
-    fun statusDot(context: Context, color: Int, sizeDp: Int = 8): View =
-        View(context).apply {
-            val sz = dp(context, sizeDp)
-            layoutParams = LinearLayout.LayoutParams(sz, sz)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(color)
-            }
-        }
-
     fun hairline(context: Context, p: Palette, insetStartDp: Int = 0): View =
         View(context).apply {
             setBackgroundColor(p.border)
@@ -183,7 +173,7 @@ object ParentUi {
             setTextColor(p.textPrimary)
             gravity = Gravity.CENTER
             includeFontPadding = false
-            val sz = dp(context, 36)
+            val sz = dp(context, 44)
             layoutParams = LinearLayout.LayoutParams(sz, sz)
             background = roundedBg(context, p.surfaceAlt, radiusDp = 99, clickable = true)
             isClickable = true
@@ -198,6 +188,7 @@ object ParentUi {
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(p.primaryFg)
             gravity = Gravity.CENTER
+            minHeight = dp(context, 44)
             val ph = dp(context, 16)
             val pv = dp(context, 10)
             setPadding(ph, pv, ph, pv)
@@ -254,6 +245,7 @@ object ParentUi {
         TextView(context).apply {
             this.text = text
             textSize = 11f
+            maxLines = 1
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(textColor)
             val ph = dp(context, 8)

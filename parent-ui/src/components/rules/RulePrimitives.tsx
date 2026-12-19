@@ -5,6 +5,9 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Controller, type UseFormReturn } from 'react-hook-form';
+import { Switch } from '@/components/ui/switch';
+import type { Rules } from '@/schema';
 
 export const FIELD_GROUP_CLASS =
   'gap-0 [&>[data-slot=field]+[data-slot=field]]:border-t [&>[data-slot=field]+[data-slot=field]]:border-border/60';
@@ -46,6 +49,9 @@ export const fieldLabels: Record<string, string> = {
   get wrongFirst() { return t('rules.t016'); },
   get coverageFirst() { return t('rules.t053'); },
   get allowQuizUnlock() { return t('rules.t054'); },
+  get dailyFreeAfterQuestions() { return t('rules.dailyFreeAfterQuestions'); },
+  get autoNextSeconds() { return t('rules.autoNextSeconds'); },
+  get soundEffects() { return t('rules.soundEffects'); },
 };
 
 const errorNames: Record<string, string> = {
@@ -111,6 +117,8 @@ const NUMBER_META: Record<string, { unit?: string; presets?: number[]; zeroLabel
   restMinutes: { get unit() { return t('common.t024'); }, presets: [5, 10, 15, 20, 30, 45] },
   wrongThreshold: { get unit() { return t('common.t009'); }, presets: [1, 2, 3, 5, 8, 10] },
   extraQuestions: { get unit() { return t('common.t009'); }, presets: [1, 2, 3, 5, 8, 10] },
+  dailyFreeAfterQuestions: { get unit() { return t('common.t009'); }, presets: [0, 10, 20, 30, 50, 100], get zeroLabel() { return t('rules.off'); } },
+  autoNextSeconds: { get unit() { return t('rules.t065'); }, presets: [0, 1, 2, 3, 5, 10], get zeroLabel() { return t('rules.off'); } },
 };
 
 function formatNumberValue(value: number, unit: string, zeroLabel?: string): string {
@@ -308,6 +316,7 @@ export function Row({
 }
 
 export function Panel({
+  id,
   title,
   description,
   hint,
@@ -315,6 +324,7 @@ export function Panel({
   footer,
   status,
 }: {
+  id?: string;
   title: string;
   description?: string;
   hint?: ReactNode;
@@ -324,7 +334,7 @@ export function Panel({
   status?: ReactNode;
 }) {
   return (
-    <section className="space-y-2">
+    <section id={id} className={id ? 'scroll-mt-20 space-y-2' : 'space-y-2'}>
       <div className="flex items-center justify-between gap-2 px-1">
         <div className="min-w-0">
           <p className="text-xs font-medium text-muted-foreground">{title}</p>
@@ -341,4 +351,44 @@ export function Panel({
       </div>
     </section>
   );
+}
+
+
+/** 供规则主页与高级设置共用的开关与数值行渲染器。 */
+export function createRuleControls(
+  form: UseFormReturn<Rules>,
+  c: Rules,
+  change: (key: any, value: any) => void,
+) {
+  const toggle = (key: any) => (
+    <Controller
+      name={key}
+      control={form.control}
+      render={({ field }) => (
+        <Switch
+          aria-label={fieldLabels[key] || key}
+          className="w-8! shrink-0"
+          checked={!!field.value}
+          onCheckedChange={field.onChange}
+        />
+      )}
+    />
+  );
+
+  const number = (key: any, min: number, max: number) => {
+    const current = Number((c as any)[key]);
+    return (
+      <NumberStepper
+        key={key}
+        fieldKey={key}
+        value={Number.isFinite(current) ? current : min}
+        min={min}
+        max={max}
+        label={fieldLabels[key] || key}
+        onChange={value => change(key, value)}
+      />
+    );
+  };
+
+  return { toggle, number };
 }

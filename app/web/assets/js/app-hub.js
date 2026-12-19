@@ -9,10 +9,15 @@
     var modal = $('pinModal');
     return !!(modal && modal.className.indexOf('show') >= 0);
   }
-  function openPinModal(kid, afterMode, errorMsg) {
+  function openPinModal(kid, afterMode, errorMsg, verifyPin) {
     var modal = $('pinModal'), input = $('pinInput'), err = $('pinError');
     if (!modal || !input) return;
-    state.pinTarget = { id: kid.id, name: kid.name || app.childName(kid.id) || T('child.defaultName'), afterMode: afterMode || 'hub' };
+    state.pinTarget = {
+      id: kid.id,
+      name: kid.name || app.childName(kid.id) || T('child.defaultName'),
+      afterMode: afterMode || 'hub',
+      verifyPin: !!verifyPin
+    };
     if ($('pinTitle')) $('pinTitle').textContent = T('child.switchTitle', { name: state.pinTarget.name });
     if (err) err.textContent = errorMsg || '';
     input.value = '';
@@ -29,9 +34,10 @@
     state.pinTarget = null;
     app.focusDefault();
   }
-  function performChildSwitch(kidId, pin, afterMode, fromModal) {
+  function performChildSwitch(kidId, pin, afterMode, fromModal, verifyPin) {
     if (state.busy) return;
     var body = { id: kidId };
+    if (verifyPin) body.verifyPin = true;
     if (fromModal || (pin !== undefined && pin !== null && pin !== '')) body.pin = String(pin || '');
     state.busy = true;
     app.request('/api/children/switch', body, function (error, result) {
@@ -42,7 +48,7 @@
           var msg = (result && result.message) || T(code === 'child_pin_invalid' ? 'pin.wrong' : 'pin.enterRequired');
           if (!isPinModalOpen()) {
             var targetKid = app.findChild(kidId) || { id: kidId, name: app.childName(kidId) || T('child.defaultName') };
-            openPinModal(targetKid, afterMode, msg);
+            openPinModal(targetKid, afterMode, msg, verifyPin);
           } else {
             if ($('pinError')) $('pinError').textContent = msg;
             if (code === 'child_pin_invalid' && $('pinInput')) $('pinInput').value = '';
@@ -58,6 +64,7 @@
       state.children = result.items || [];
       state.activeChild = result.active || '';
       state.chosen = true;
+      state.choosingChild = false;
       app.pill();
       if (afterMode === 'hub') {
         app.loadState(function () { renderHub(); });
@@ -90,7 +97,11 @@
       $('hubWrongBadge').textContent = wrong > 0 ? T('hub.wrongBadge', { count: wrong }) : T('hub.wrongCleared');
       $('hubWrongBadge').className = 'hub-card-badge ' + (wrong > 0 ? 'hub-badge-warn' : 'hub-badge-ok');
     }
-    if ($('hubCardBadge')) $('hubCardBadge').textContent = totalQ > 0 ? T('hub.cardCount', { count: totalQ }) : T('hub.cardFlashBadge');
+    var cardBadge = $('hubCardBadge');
+    if (cardBadge) {
+      cardBadge.textContent = totalQ > 0 ? T('hub.cardCount', { count: totalQ }) : '';
+      cardBadge.style.display = totalQ > 0 ? '' : 'none';
+    }
     if ($('hubTitle')) {
       var ov = state.learning && state.learning.override;
       $('hubTitle').textContent = app.isPureStudyMode() ? T('hub.title') : (ov && ov.mode === 'unlock' ? T('hub.titleUnlocked') : T('hub.titleFree'));
@@ -132,20 +143,19 @@
 
   function renderHub() {
     app.nativeCall('stopReading');
+    if (app.clearNextTimer) app.clearNextTimer();
+    if (app.hideFeedback) app.hideFeedback();
+    state.busy = false;
+    state.feedback = null;
+    state.choosingChild = false;
     state.round = null;
     state.awaiting = false;
     state.reviewed = false;
     state.lockReason = '';
     state.wasFree = !!(state.learning && state.learning.free);
     app.clearRound();
-    app.hideFeedback();
     app.show('hub');
     updateHubStats();
-    var kidsBox = $('hubChildren');
-    if (kidsBox) {
-      kidsBox.innerHTML = '';
-      kidsBox.style.display = 'none';
-    }
     var actionsBox = $('hubActions');
     if (actionsBox) actionsBox.innerHTML = '';
     app.pill();
@@ -177,9 +187,18 @@
   }
 
   function chooseChild() {
-    state.lockReason = state.learning.reason || 'timeup'; // 让 2 秒轮询不要把它冲掉
-    state.wasFree = !!state.learning.free;
+    app.nativeCall('stopReading');
+    if (app.clearNextTimer) app.clearNextTimer();
+    if (app.hideFeedback) app.hideFeedback();
+    state.busy = false;
+    state.feedback = null;
+    state.round = null;
+    state.awaiting = false;
+    state.reviewed = false;
+    state.lockReason = (state.learning && state.learning.reason) || '';
+    state.wasFree = !!(state.learning && state.learning.free);
     app.show('lock');
+    state.choosingChild = true;
     app.setTopPill('');
     if (app.isPureStudyMode() || (state.learning && (state.learning.canExit || state.learning.free))) {
       app.setTopNav(T('common.exitHome'), 'home');
@@ -222,7 +241,7 @@
         if ($('pinError')) $('pinError').textContent = T('pin.enterRequired');
         return true;
       }
-      performChildSwitch(state.pinTarget.id, pVal, state.pinTarget.afterMode, true);
+      performChildSwitch(state.pinTarget.id, pVal, state.pinTarget.afterMode, true, state.pinTarget.verifyPin);
       return true;
     }
     return false;
@@ -258,39 +277,23 @@
     return false;
   }
 
-  function handleHubSwitchChild(el) {
-    if (state.busy) return;
-    var hubKid = el.getAttribute('data-child');
-    if (hubKid === state.activeChild) return;
-    var hubKidObj = app.findChild(hubKid);
-    if (hubKidObj && hubKidObj.hasPin) {
-      openPinModal(hubKidObj, 'hub');
-      return;
-    }
-    performChildSwitch(hubKid, '', 'hub', false);
-  }
-
   function handleStartAsChild(el) {
     if (state.busy) return;
     var kidId = el.getAttribute('data-child');
-    var wantStart = !state.chosen || state.lockReason === 'timeup';
-    if (kidId === state.activeChild) {
-      state.chosen = true;
-      if (app.isHubAvailable()) renderHub(); else if (wantStart) app.start();
-      return;
-    }
     var kidObj = app.findChild(kidId);
+    var wantStart = !state.chosen || state.choosingChild || state.lockReason === 'timeup';
     var afterMode = wantStart ? 'start' : 'route';
+    // 选人页点带密码孩子时即使仍是当前 activeChild 也必须重新验密，防止重开页面绕过密码
     if (kidObj && kidObj.hasPin) {
-      openPinModal(kidObj, afterMode);
+      openPinModal(kidObj, afterMode, '', true);
       return;
     }
-    performChildSwitch(kidId, '', afterMode, false);
+    performChildSwitch(kidId, '', afterMode, false, true);
   }
 
   app.isPinModalOpen = isPinModalOpen; app.openPinModal = openPinModal; app.closePinModal = closePinModal;
   app.performChildSwitch = performChildSwitch; app.updateHubStats = updateHubStats; app.fitHub = fitHub; app.renderHub = renderHub;
   app.appendChildChooser = appendChildChooser; app.chooseChild = chooseChild;
   app.handlePinAction = handlePinAction; app.handlePinKeydown = handlePinKeydown;
-  app.handleHubSwitchChild = handleHubSwitchChild; app.handleStartAsChild = handleStartAsChild;
+  app.handleStartAsChild = handleStartAsChild;
 })();

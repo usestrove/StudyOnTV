@@ -20,10 +20,12 @@ const CHILD_SCOPED_QUERY_KEYS = [
   'events',
   'coverage',
   'analytics',
+  'subject-detail-questions',
   'reviews',
   'reviews-graded',
   'wrong-questions',
   'bank',
+  'bank-meta',
 ] as const;
 
 /** 切换孩子后统一失效全部按孩子隔离的查询缓存，避免不同页面残留上一个孩子的数据。 */

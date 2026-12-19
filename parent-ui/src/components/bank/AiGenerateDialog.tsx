@@ -3,18 +3,19 @@ import {useEffect,useState} from 'react';
 import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {BookOpen,ChevronRight,ClipboardCopy,Copy,ExternalLink,FileJson,Sparkles,Target} from 'lucide-react';
 import {toast} from 'sonner';
-import {Alert,AlertDescription} from '@/components/ui/alert';
 import {Badge} from '@/components/ui/badge';
 import {Button} from '@/components/ui/button';
 import {Checkbox} from '@/components/ui/checkbox';
 import {Dialog,DialogContent,DialogFooter,DialogHeader,DialogTitle} from '@/components/ui/dialog';
-import {Field as UiField,FieldDescription,FieldError,FieldGroup,FieldLabel,FieldTitle} from '@/components/ui/field';
+import {Field as UiField,FieldError,FieldGroup,FieldLabel,FieldTitle} from '@/components/ui/field';
 import {Input} from '@/components/ui/input';
+import {Select,SelectContent,SelectItem,SelectTrigger,SelectValue} from '@/components/ui/select';
 import {Tabs,TabsList,TabsTrigger} from '@/components/ui/tabs';
 import {Textarea} from '@/components/ui/textarea';
 import {Toolbar,ToolbarGroup} from '@/components/ui/toolbar';
 import {api,getHost} from '@/api';
 import {copyText} from '@/lib/clipboard';
+import {handleBanksAddedWithToast} from '@/components/study/bank-scope';
 import {ChoiceSelect,MathText,Stars,answerOf,labels} from './shared';
 
 export type AiGeneratePreset={
@@ -26,10 +27,13 @@ export type AiGeneratePreset={
  extra?:string;
 };
 
+const NEW_BANK='__new_bank__';
+
 const PROMPT_TEMPLATES:{label:string;subject:string;topic:string;extra:string}[]=[
  {get label() { return t('bank.t001'); },get subject() { return t('bank.t002'); },get topic() { return t('bank.t003'); },get extra() { return t('bank.t004'); }},
  {get label() { return t('bank.t005'); },get subject() { return t('bank.t006'); },get topic() { return t('bank.t007'); },get extra() { return t('bank.t008'); }},
  {get label() { return t('bank.t009'); },get subject() { return t('bank.t010'); },get topic() { return t('bank.t011'); },get extra() { return t('bank.t012'); }},
+ {get label() { return t('bank.tplListeningLabel'); },get subject() { return t('bank.t010'); },get topic() { return t('bank.tplListeningTopic'); },get extra() { return t('bank.tplListeningExtra'); }},
  {get label() { return t('bank.t013'); },get subject() { return t('bank.t006'); },get topic() { return t('bank.t014'); },get extra() { return t('bank.t015'); }},
  {get label() { return t('bank.t016'); },get subject() { return t('bank.t017'); },get topic() { return t('bank.t018'); },get extra() { return t('bank.t019'); }},
  {get label() { return t('bank.t020'); },subject:'',get topic() { return t('bank.t021'); },get extra() { return t('bank.t022'); }},
@@ -44,12 +48,13 @@ function resolveAgentBaseUrl():string{
 }
 
 /** AI 出题：支持「错题举一反三」与「按考点模板出题」，也可交给外部 Agent；生成结果先预览再入库 */
-export default function AiGenerateDialog({open,onOpenChange,sessionId,onOpenImport,initialPreset}:{
+export default function AiGenerateDialog({open,onOpenChange,sessionId,onOpenImport,initialPreset,onSaved}:{
  open:boolean;
  onOpenChange:(open:boolean)=>void;
  sessionId:number;
  onOpenImport?:()=>void;
  initialPreset?:AiGeneratePreset|null;
+ onSaved?:(message:string,savedBanks:string[])=>void;
 }){
  const client=useQueryClient();
  const [aiTab,setAiTab]=useState<'api'|'agent'>(initialPreset?'api':'api');
@@ -69,9 +74,13 @@ export default function AiGenerateDialog({open,onOpenChange,sessionId,onOpenImpo
  const [aiLoading,setAiLoading]=useState(false);
  const [aiItems,setAiItems]=useState<any[]>([]);
  const [aiError,setAiError]=useState('');
+ const [manualBank,setManualBank]=useState(false);
  const grading=useQuery({queryKey:['grading',sessionId],queryFn:()=>api('/api/grading'),enabled:open});
  const metaQuery=useQuery({queryKey:['bank-meta',sessionId],queryFn:()=>api('/api/questions/meta'),enabled:open,staleTime:30000});
  const meta=metaQuery.data||{banks:[],subjects:[],levels:[],wrong:0};
+ const bankOptions=Array.from(new Set([...(meta.banks||[]),aiForm.bank||'默认题库'].filter(Boolean))) as string[];
+ const subjectOptions=(meta.subjects||[]).filter(Boolean) as string[];
+ const levelOptions=(meta.levels||[]).filter(Boolean) as string[];
  const configured=!!(grading.data?.endpoint&&grading.data?.model&&(grading.data?.hasKey||grading.data?.provider==='ollama'||grading.data?.provider==='custom'));
  const aiProvider=(grading.data?.providers||[]).find((p:any)=>p.id===grading.data?.provider)?.name||'AI';
 
@@ -79,6 +88,7 @@ export default function AiGenerateDialog({open,onOpenChange,sessionId,onOpenImpo
   if(!open)return;
   setAiError('');
   setAiItems([]);
+  setManualBank(false);
   if(initialPreset){
    setAiTab('api');
    setAiForm(prev=>({
@@ -95,12 +105,16 @@ export default function AiGenerateDialog({open,onOpenChange,sessionId,onOpenImpo
 
  const saveGenerated=useMutation({
   mutationFn:(items:any[])=>api('/api/questions','POST',{items}),
-  onSuccess:(r:any)=>{
+  onSuccess:(r:any,items:any[])=>{
+   const prevBanks=Array.isArray(meta.banks)?meta.banks:[];
+   const savedBanks=Array.from(new Set(items.map((q:any)=>String(q?.bank||'').trim()||'默认题库')));
+   const message=t('bank.t024', { p1: r.added });
    client.invalidateQueries({queryKey:['bank']});
    client.invalidateQueries({queryKey:['bank-meta']});
    client.invalidateQueries({queryKey:['analytics']});
-   toast.success(t('bank.t024', { p1: r.added }));
    setAiItems([]);onOpenChange(false);
+   if(onSaved)onSaved(message,savedBanks);
+   else void handleBanksAddedWithToast(client,sessionId,message,savedBanks,prevBanks);
   },
   onError:(e:any)=>toast.error(e.message),
  });
@@ -224,18 +238,42 @@ export default function AiGenerateDialog({open,onOpenChange,sessionId,onOpenImpo
       <FieldGroup className="grid grid-cols-1 gap-3 sm:grid-cols-3">
        <UiField>
         <FieldLabel htmlFor="ai-subject">{aiForm.fromWrongBook?t('bank.t045'):t('bank.t046')}</FieldLabel>
-        <Input id="ai-subject" list="ai-meta-subjects" placeholder={aiForm.fromWrongBook?t('common.t014'):t('bank.t047')} value={aiForm.subject} onChange={e=>setAiForm({...aiForm,subject:e.target.value})}/>
-        <datalist id="ai-meta-subjects">{(meta.subjects||[]).map((v:string)=><option key={v} value={v}/>)}</datalist>
+        <Input id="ai-subject" placeholder={aiForm.fromWrongBook?t('common.t014'):t('bank.t047')} value={aiForm.subject} onChange={e=>setAiForm({...aiForm,subject:e.target.value})}/>
+        {subjectOptions.length>0&&(
+         <div className="flex flex-wrap gap-1 pt-0.5">
+          {subjectOptions.map(v=>(
+           <button key={v} type="button" onClick={()=>setAiForm(f=>({...f,subject:f.subject===v?'':v}))} className={`rounded-full border px-2 py-0.5 text-[11px] transition-colors ${aiForm.subject===v?'border-primary bg-primary/10 text-primary':'border-border/70 text-muted-foreground hover:text-foreground'}`}>{v}</button>
+          ))}
+         </div>
+        )}
        </UiField>
        <UiField>
         <FieldLabel htmlFor="ai-level">{t('bank.t048')}</FieldLabel>
-        <Input id="ai-level" list="ai-meta-levels" placeholder={t('bank.t049')} value={aiForm.level} onChange={e=>setAiForm({...aiForm,level:e.target.value})}/>
-        <datalist id="ai-meta-levels">{(meta.levels||[]).map((v:string)=><option key={v} value={v}/>)}</datalist>
+        <Input id="ai-level" placeholder={t('bank.t049')} value={aiForm.level} onChange={e=>setAiForm({...aiForm,level:e.target.value})}/>
+        {levelOptions.length>0&&(
+         <div className="flex flex-wrap gap-1 pt-0.5">
+          {levelOptions.map(v=>(
+           <button key={v} type="button" onClick={()=>setAiForm(f=>({...f,level:f.level===v?'':v}))} className={`rounded-full border px-2 py-0.5 text-[11px] transition-colors ${aiForm.level===v?'border-primary bg-primary/10 text-primary':'border-border/70 text-muted-foreground hover:text-foreground'}`}>{v}</button>
+          ))}
+         </div>
+        )}
        </UiField>
        <UiField>
         <FieldLabel htmlFor="ai-bank">{t('bank.t050')}</FieldLabel>
-        <Input id="ai-bank" list="ai-meta-banks" placeholder="默认题库" value={aiForm.bank} onChange={e=>setAiForm({...aiForm,bank:e.target.value})}/>
-        <datalist id="ai-meta-banks">{(meta.banks||[]).map((v:string)=><option key={v} value={v}/>)}</datalist>
+        {manualBank?(
+         <div className="flex items-center gap-1.5">
+          <Input id="ai-bank" autoFocus placeholder={t('bank.t209')} value={aiForm.bank} onChange={e=>setAiForm({...aiForm,bank:e.target.value})}/>
+          <Button type="button" size="sm" variant="ghost" className="shrink-0 px-2" onClick={()=>{setManualBank(false);if(!aiForm.bank.trim())setAiForm(f=>({...f,bank:meta.banks?.[0]||'默认题库'}));}}>{t('bank.t210')}</Button>
+         </div>
+        ):(
+         <Select value={aiForm.bank||'默认题库'} onValueChange={v=>{if(v===NEW_BANK){setManualBank(true);setAiForm(f=>({...f,bank:''}));}else{setAiForm(f=>({...f,bank:v}));}}}>
+          <SelectTrigger id="ai-bank" aria-label={t('bank.t050')} className="w-full"><SelectValue placeholder={t('bank.t211')}/></SelectTrigger>
+          <SelectContent>
+           {bankOptions.map(bank=><SelectItem key={bank} value={bank}>{bank}</SelectItem>)}
+           <SelectItem value={NEW_BANK}>{t('bank.t212')}</SelectItem>
+          </SelectContent>
+         </Select>
+        )}
        </UiField>
       </FieldGroup>
 
@@ -273,6 +311,7 @@ export default function AiGenerateDialog({open,onOpenChange,sessionId,onOpenImpo
            </ToolbarGroup>
           </Toolbar>
           <MathText text={q.q} className="whitespace-pre-wrap text-sm font-medium leading-6"/>
+          {q.listen&&<p className="rounded bg-muted/40 px-2 py-1 text-xs text-muted-foreground">{q.listen}</p>}
           {choiceOpts.length>0&&(
            <div className="grid grid-cols-1 gap-1 pt-0.5 sm:grid-cols-2">
             {choiceOpts.map((opt:string,oi:number)=>{
@@ -294,18 +333,12 @@ export default function AiGenerateDialog({open,onOpenChange,sessionId,onOpenImpo
     </>:<FieldGroup className="gap-5">
      <UiField>
       <FieldTitle className="flex items-center gap-2"><ClipboardCopy className="size-4 text-primary"/>{t('bank.t071')}</FieldTitle>
-      <FieldDescription>{t('bank.t072')}</FieldDescription>
-      <div className="flex flex-wrap gap-1.5">{['WorkBuddy','Codex',t('bank.t073'),t('bank.t074'),'Kimi',t('bank.t075'),t('bank.t076'),t('bank.t077')].map(name=><Badge key={name} variant="outline">{name}</Badge>)}</div>
-      <Alert><AlertDescription>{t('bank.t078')}</AlertDescription></Alert>
-      <ol className="list-decimal space-y-1 ps-4 text-sm leading-6 text-muted-foreground"><li>{t('bank.t079')}{base}{t('bank.t080')}</li><li>{t('bank.t081')}</li><li>{t('bank.t082')}</li></ol>
       <Toolbar className="flex-wrap"><ToolbarGroup><Button size="sm" onClick={()=>copy(jsonPrompt)}><Copy/>{t('bank.t083')}</Button><Button size="sm" variant="outline" onClick={()=>copy('https://github.com/chadyi/StudyOnTV/blob/main/docs/ai-api.md')}><ExternalLink/>{t('bank.t084')}</Button></ToolbarGroup></Toolbar>
      </UiField>
      <UiField>
       <FieldTitle className="flex items-center gap-2"><FileJson className="size-4 text-primary"/>{t('bank.t085')}</FieldTitle>
-      <FieldDescription>{t('bank.t086')}</FieldDescription>
       <Toolbar className="flex-wrap"><ToolbarGroup><Button size="sm" variant="outline" onClick={()=>copy(agentPrompt)}><Copy/>{t('bank.t087')}</Button>{onOpenImport&&<Button size="sm" variant="outline" onClick={()=>{onOpenChange(false);onOpenImport();}}>{t('bank.t088')}</Button>}</ToolbarGroup></Toolbar>
      </UiField>
-     <Alert><AlertDescription>{t('bank.t089')}</AlertDescription></Alert>
     </FieldGroup>}
    </div>
    <DialogFooter className="border-t px-5 py-3">

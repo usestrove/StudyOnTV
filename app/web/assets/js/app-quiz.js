@@ -66,14 +66,16 @@
         state.lockReason = state.learning.reason; state.wasFree = !!state.learning.free;
         app.show('lock'); app.icon($('lockIcon'), 'pencil'); $('lockTitle').textContent = T('quiz.videoTitle');
         $('lockDesc').textContent = T('quiz.videoDesc', { minutes: Math.ceil(result.videoLesson.remainingSeconds / 60) });
-        $('lockNote').textContent = T('quiz.videoNote');
+        $('lockNote').textContent = ''; $('lockNote').style.display = 'none';
         $('lockActions').innerHTML = '<button class="btn btn-primary focusable" data-action="watch-lesson">' + T('quiz.videoStart') + '</button>';
         app.focusDefault(); return;
       }
       if (result.chooseLevel) {
         state.lockReason = state.learning.reason; state.wasFree = !!state.learning.free;
         app.show('lock'); app.icon($('lockIcon'), 'pencil'); $('lockTitle').textContent = T('quiz.chooseLevelTitle');
-        $('lockDesc').textContent = T('quiz.chooseLevelDesc'); $('lockNote').textContent = ''; $('lockActions').innerHTML = '';
+        $('lockDesc').textContent = ''; $('lockDesc').style.display = 'none';
+        $('lockNote').textContent = ''; $('lockNote').style.display = 'none';
+        $('lockActions').innerHTML = '';
         result.chooseLevel.forEach(function (value) {
           var button = document.createElement('button');
           button.className = 'btn btn-primary focusable';
@@ -146,12 +148,6 @@
     $('qOptions').innerHTML = '<button class="btn btn-primary focusable" data-action="retry">' + T('common.retry') + '</button>';
     if (app.isHubAvailable()) app.setTopNav(T('common.backHub'), 'back-hub');
     app.focusDefault();
-  }
-
-  function renderStars(difficulty) {
-    var raw = Number(difficulty);
-    var count = isFinite(raw) && raw > 0 ? Math.max(1, Math.min(5, Math.round(raw))) : 2;
-    return new Array(count + 1).join('★');
   }
 
   function renderQuestion() {
@@ -265,7 +261,7 @@
         button.appendChild(letter); button.appendChild(body); options.appendChild(button);
         var optImg = Array.isArray(item.optionImages) ? item.optionImages[index] : '';
         if (optImg && app.MEDIA_SRC_RE.test(optImg)) {
-          var img = document.createElement('img'); img.className = 'opt-image'; img.src = optImg; img.alt = T('common.optionLabel', { letter: String.fromCharCode(65 + index) });
+          var img = document.createElement('img'); img.className = 'opt-image' + (app.isSvgSrc(optImg) ? ' is-svg' : ''); img.src = optImg; img.alt = T('common.optionLabel', { letter: String.fromCharCode(65 + index) });
           img.onload = function () { window.setTimeout(fitQuiz, 0); };
           body.appendChild(img);
         }
@@ -287,7 +283,7 @@
     app.focusDefault();
     // #141：排版要等公式 / 图片渲染完再量；这一步不会改变正常字号下的显示
     window.setTimeout(fitQuiz, 0);
-    app.markQuestionRendered(round.nonce);
+    app.markQuestionRendered(round.nonce || (round.id + ':' + (round.answered || 0) + ':' + (item.id || '')));
   }
 
   // #141：电视上系统字体被调大、或家长把「学习页字号」调大后，题干会被顶到页头后面、选项超出屏幕。
@@ -318,7 +314,7 @@
       if (app.MEDIA_SRC_RE.test(src)) {
         var image = document.createElement('img');
         image.src = src; image.alt = T('common.questionMediaAlt');
-        image.className = 'question-media-image' + (list.length > 1 ? ' is-multi' : '');
+        image.className = 'question-media-image' + (list.length > 1 ? ' is-multi' : '') + (app.isSvgSrc(src) ? ' is-svg' : '');
         image.onload = function () { window.setTimeout(fitQuiz, 0); };
         box.appendChild(image);
       }
@@ -349,7 +345,6 @@
   app.buildStartPayload = buildStartPayload;
   app.start = start;
   app.quizEmpty = quizEmpty;
-  app.renderStars = renderStars;
   app.renderQuestion = renderQuestion;
   app.fitQuiz = fitQuiz;
   app.renderMedia = renderMedia;
