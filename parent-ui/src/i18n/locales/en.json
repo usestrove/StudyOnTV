@@ -1895,5 +1895,22 @@
   "v4.todayViewRecords": "View detailed analytics & history",
   "v4.todayRuleSummaryGoal": "Free after {p1} correct",
   "v4.todayRuleSummaryStudyOnly": "Study only · {p1} Qs/round",
-  "v4.todayCurrentRule": "Current rules"
+  "v4.todayCurrentRule": "Current rules",
+  "device.apkVersion": "APK Version",
+  "device.runtimeVersion": "Runtime Version",
+  "device.runtimeBuiltin": "Built-in",
+  "device.runtimeHot": "Hot",
+  "device.runtimeUpdateNow": "Update to v{p1}",
+  "device.runtimeUpdating": "Updating runtime…",
+  "device.runtimeStaged": "Restart for v{p1}",
+  "device.runtimeRollback": "Restore Built-in",
+  "device.runtimeUpdateStarted": "Runtime update started",
+  "device.runtimeRollbackDone": "Restored built-in runtime",
+  "device.deviceUpdatePrompt": "Show update prompt on device",
+  "device.deviceUpdatePromptOn": "Device update prompts enabled",
+  "device.deviceUpdatePromptOff": "Device update prompts disabled",
+  "device.runtimeFound": "New runtime v{p1} available",
+  "device.updateAndRuntimeFound": "New APK v{p1} and runtime v{p2} available",
+  "device.runtimeUpdatedDone": "Runtime updated to v{p1}",
+  "device.runtimeStagedDone": "Runtime v{p1} staged for next launch"
 }

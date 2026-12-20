@@ -10,7 +10,7 @@ const previewBanks=['语文古诗','英语词汇','二年级数学'],previewSubj
 let questions:any[]=math.items.slice(0,12).map((q,i)=>({...q,id:'preview-'+i,type:'single',bank:previewBanks[i%3],subject:previewSubjects[i%3],level:i%3===1?'三年级':'二年级',difficulty:1+(i%3),enabled:true,a:q.a.map(String),
  // #136 错题库：每 4 题里有 1 道是答错的，另有一道答对、一道没作答过，方便预览筛选
  stats:{presented:i%3+1,answered:i%3+1,correct:i%4===0?0:i%3+1,lastCorrect:i%4===0?false:i%4===1?true:null}}));
-let device:any={name:'客厅电视 · 开发预览',flavor:'tv',version:'0.3.10',ip:'127.0.0.1',port:5173,
+let device:any={name:'客厅电视 · 开发预览',flavor:'tv',version:'0.6.10',runtimeVersion:'1.0.0',runtimeCode:1,runtimeSource:'builtin',ip:'127.0.0.1',port:5173,
  crashUpload:{consent:false,endpoint:'',builtInEndpoint:'',hasToken:false,builtInToken:false,pending:false},
  desktop:{supported:true,enabled:false,isDefault:false,homePackage:'com.android.tv.settings',homeLabel:'系统桌面'},
  monitor:{service:true,overlay:true,usage:true,accessibility:true,accessibilityEnabled:true,notificationListener:true,notificationListenerConnected:true,gate:false,lastTickSeconds:1,lastError:''},
@@ -45,7 +45,7 @@ let previewReviews:any[]=[
   question:{q:'解方程 $x^2-5x+6=0$，写出过程。',modelAnswer:'$(x-2)(x-3)=0$，所以 $x=2$ 或 $x=3$。',rubric:'列式 50 分，结论 50 分。'},
   input:{text:'x²-5x+6=0，(x-2)(x-3)=0，x=2 或 3'}}
 ];
-const update={current:'0.3.10',version:'0.3.10',checking:false,hasUpdate:false,mirrors:[],log:[],api:''};
+const update={current:'0.6.10',version:'0.6.10',checking:false,hasUpdate:false,autoDownload:true,deviceUpdatePrompt:true,runtime:{version:'1.0.0',code:1,source:'builtin',builtinVersion:'1.0.0',hasUpdate:false,canRollback:false},mirrors:[],log:[],api:''};
 
 function computePreviewStudy(){
  const wrongCount=questions.filter(q=>q.enabled!==false&&q.stats?.lastCorrect===false).length;
@@ -257,6 +257,7 @@ export async function previewApi(path:string,method:string,body:any){
  if(route==='/api/history')return{items:Array.from({length:7},(_,i)=>{const day=new Date();day.setDate(day.getDate()-i);return{label:day.toLocaleDateString('zh-CN',{month:'numeric',day:'numeric'}),watch:[18,32,25,40,16,35,28][i],answered:15+i*2,accuracy:80+i,rounds:2};})};
  if(route==='/api/events')return{items:[{type:'quiz_pass',ts:Date.now()-600000,payload:{minutes:10}},{type:'answer',ts:Date.now()-700000,payload:{correct:true}}]};
  if(route==='/api/update'||route==='/api/update/check')return structuredClone(update);
+ if(route==='/api/runtime'||route==='/api/runtime/check'||route==='/api/runtime/update'||route==='/api/runtime/rollback')return structuredClone(update.runtime);
  if(route==='/api/integration'){if(method==='PUT')integration={...integration,...body};return structuredClone(integration);}
  if(route==='/api/daily-report'){
   if(method==='PUT'){

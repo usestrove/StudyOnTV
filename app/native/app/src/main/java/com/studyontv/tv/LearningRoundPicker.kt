@@ -1,5 +1,6 @@
 package com.studyontv.tv
 
+import com.studyontv.host.QuestionPickRequest
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -170,29 +171,34 @@ internal fun LearningEngine.nextQuestion(round: JSONObject, afterWrong: Boolean 
         val presented = if (config.optBoolean("shuffleOptions")) QuestionOptions.shuffled(question) else JSONObject(question.toString())
         store.presented(presented.getString("id"))
         round.put("question", presented).put("nonce", UUID.randomUUID().toString()).put("extra", extraStage)
-        if (round.getJSONObject("rules").optBoolean("wrongAnswerNext")) {
-            val seen = scopeValues(round, "presentedIds").toMutableSet()
-            seen.add(presented.getString("id"))
-            round.put("presentedIds", JSONArray(seen.toList()))
-        }
+        val seen = scopeValues(round, "presentedIds").toMutableSet()
+        seen.add(presented.getString("id"))
+        round.put("presentedIds", JSONArray(seen.toList()))
     }
 
-    if (afterWrong) {
-        val seen = scopeValues(round, "presentedIds").toMutableSet()
-        if (last != null) seen.add(last)
-        // 答错换题仍需遵循家长的出题顺序（如先出新题），同时通过 excludeIds 避免本轮内连续重复
-        fun nextAfterWrong(excluded: Set<String>) = store.pickQuestion(
+    fun query(excluded: Set<String>, onlyWrong: Boolean = false, missedOnly: Boolean = false): JSONObject? =
+        store.pickQuestion(
             subjects = subjects, levels = levels, selectedLevel = selectedLevel, banks = banks,
             spaced = spaced, spacedWrongOnly = spacedWrongOnly,
             wrongFirst = wrongFirst, coverageFirst = coverageFirst, newFirst = newFirst,
-            gradeSubjects = gradeSubjects, explicitSubjectFilter = hasExplicitSubject, excludeIds = excluded
+            excludeIds = excluded, onlyWrong = onlyWrong, missedOnly = missedOnly,
+            gradeSubjects = gradeSubjects, explicitSubjectFilter = hasExplicitSubject
         )
-        val unseen = nextAfterWrong(seen)
-        val question = unseen ?: nextAfterWrong(setOfNotNull(last)) ?: nextAfterWrong(emptySet())
-        if (question != null) {
-            // 范围用尽后开启下一轮遍历；仍保留刚答错题，防止新循环连续出同题。
-            if (unseen == null) round.put("presentedIds", JSONArray(listOfNotNull(last)))
-            present(question)
+
+    if (afterWrong) {
+        val pickReq = QuestionPickRequest(
+            afterWrong = true, focus = focus, spaced = spaced, spacedWrongOnly = spacedWrongOnly,
+            wrongFirst = wrongFirst, extraStage = extraStage, lastId = last,
+            presentedIds = scopeValues(round, "presentedIds").toSet()
+        )
+        val picked = RuntimeManager.withFallback { rt ->
+            rt.learning.pickNextQuestion(pickReq) { excluded, onlyWrong, missedOnly ->
+                query(excluded, onlyWrong, missedOnly)?.toString()
+            }
+        }
+        if (picked != null) {
+            if (picked.cycled) round.put("presentedIds", JSONArray(listOfNotNull(last)))
+            present(JSONObject(picked.questionJson))
             return
         }
         throw IllegalArgumentException("当前答题范围没有题目，请由家长添加题目或调整答题范围")
@@ -230,30 +236,29 @@ internal fun LearningEngine.nextQuestion(round: JSONObject, afterWrong: Boolean 
         }
     }
 
-    fun query(exclude: String?, onlyWrong: Boolean = false, missedOnly: Boolean = false): JSONObject? =
-        store.pickQuestion(
-            subjects = subjects, levels = levels, selectedLevel = selectedLevel, banks = banks,
-            spaced = spaced, spacedWrongOnly = spacedWrongOnly,
-            wrongFirst = wrongFirst, coverageFirst = coverageFirst, newFirst = newFirst,
-            excludeId = exclude, onlyWrong = onlyWrong, missedOnly = missedOnly,
-            gradeSubjects = gradeSubjects, explicitSubjectFilter = hasExplicitSubject
+    var cycled = false
+    val question = queuedQuestion ?: run {
+        val pickReq = QuestionPickRequest(
+            afterWrong = false, focus = focus, spaced = spaced, spacedWrongOnly = spacedWrongOnly,
+            wrongFirst = wrongFirst, extraStage = extraStage, lastId = last,
+            presentedIds = scopeValues(round, "presentedIds").toSet()
         )
-
-    val question = queuedQuestion ?: when {
-        focus == "wrong" -> query(last, onlyWrong = true) ?: query(null, onlyWrong = true)
-            ?: query(last) ?: query(null)
-        focus == "due" && spacedWrongOnly -> query(last, missedOnly = true) ?: query(null, missedOnly = true)
-            ?: query(last) ?: query(null)
-        wrongFirst && extraStage -> query(last, onlyWrong = true)
-            ?: (if (spaced && spacedWrongOnly) query(last, missedOnly = true) else null)
-            ?: query(last) ?: query(null)
-        else -> query(last) ?: query(null)
+        val picked = RuntimeManager.withFallback { rt ->
+            rt.learning.pickNextQuestion(pickReq) { excluded, onlyWrong, missedOnly ->
+                query(excluded, onlyWrong, missedOnly)?.toString()
+            }
+        }
+        if (picked != null) {
+            cycled = picked.cycled
+            JSONObject(picked.questionJson)
+        } else null
     } ?: throw IllegalArgumentException(
         if (subjects.isNotEmpty() || levels.isNotEmpty() || banks.isNotEmpty() || gradeSubjects.isNotEmpty())
             "当前答题范围没有题目，请检查题库的科目 / 年级或调整答题范围"
         else "题库为空，请由家长添加题目"
     )
 
+    if (cycled) round.put("presentedIds", JSONArray(listOfNotNull(last)))
     present(question)
 }
 

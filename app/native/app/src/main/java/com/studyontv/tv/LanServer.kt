@@ -78,7 +78,7 @@ class LanServer(
 
     fun start() {
         if (running) return
-        boundPort = tryBind(port) ?: tryBind(8090) ?: return
+        boundPort = tryBind(port) ?: tryBind(8090) ?: tryBind(0) ?: return
         running = true
         PeerDiscovery.start(context, store, portProvider = { boundPort }, ipProvider = { localIp() })
         MdnsDiscovery.start(context, store, portProvider = { boundPort }, ipProvider = { localIp() })
@@ -103,8 +103,9 @@ class LanServer(
     }
 
     private fun tryBind(p: Int): Int? = try {
-        socket = ServerSocket(p)
-        p
+        val s = ServerSocket(p)
+        socket = s
+        s.localPort
     } catch (e: Exception) {
         null
     }
@@ -223,6 +224,30 @@ class LanServer(
         val ctx = RouteContext(method, path, q, headers, body, out, local, deviceAccess, parent, token, integration)
         try {
             if (router.dispatch(ctx)) return
+            if (path.startsWith("/api/")) {
+                val ext = RuntimeManager.withFallback {
+                    it.handleApi(
+                        com.studyontv.host.RuntimeApiRequest(
+                            method = method,
+                            path = path,
+                            query = q,
+                            body = body,
+                            isParent = parent,
+                            isDevice = deviceAccess,
+                            isLocal = local
+                        )
+                    )
+                }
+                if (ext != null) {
+                    return reply(
+                        out,
+                        ext.statusCode,
+                        "application/json; charset=utf-8",
+                        ext.jsonBody.toByteArray(Charsets.UTF_8),
+                        origin = origin
+                    )
+                }
+            }
         } catch (e: Exception) {
             val msg = e.message.orEmpty()
             if (e is SocketException &&
