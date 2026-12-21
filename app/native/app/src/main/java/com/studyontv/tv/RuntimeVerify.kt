@@ -207,13 +207,15 @@ internal object RuntimeVerify {
                 val entries = jar.entries()
                 var manifestBytes: ByteArray? = null
                 val dexEntries = ArrayList<Pair<String, ByteArray>>()
+                val seenNames = HashSet<String>()
                 val buf = ByteArray(16 * 1024)
                 var verifiedCount = 0
                 while (entries.hasMoreElements()) {
                     val entry = entries.nextElement()
-                    if (entry.isDirectory) continue
                     val name = entry.name
-                    if (name.startsWith("/") || name.contains("..")) return null
+                    if (name.startsWith("/") || name.contains("..") || name.contains('\\')) return null
+                    if (!seenNames.add(name)) return null
+                    if (entry.isDirectory) continue
                     if (isSignatureMetaEntry(name)) continue
                     val content = readEntryBytes(jar, entry, buf)
                     val certs = entry.certificates ?: return null
@@ -315,6 +317,7 @@ internal object RuntimeVerify {
 
     fun downloadApk(url: String, dest: File) {
         var current = java.net.URL(url)
+        require(current.protocol == "https") { "仅允许 HTTPS 下载" }
         var redirects = 0
         while (true) {
             val conn = (current.openConnection() as java.net.HttpURLConnection).apply {
@@ -327,9 +330,9 @@ internal object RuntimeVerify {
             try {
                 val code = conn.responseCode
                 if (code in listOf(301, 302, 303, 307, 308) && redirects++ < 6) {
-                    val loc = conn.getHeaderField("Location") ?: break
+                    val loc = requireNotNull(conn.getHeaderField("Location")?.trim()?.takeIf { it.isNotEmpty() }) { "重定向缺少目标地址" }
                     val next = java.net.URL(current, loc)
-                    require(next.protocol in listOf("http", "https")) { "不支持的重定向协议" }
+                    require(next.protocol == "https") { "仅允许 HTTPS 下载" }
                     current = next
                     continue
                 }
@@ -338,12 +341,15 @@ internal object RuntimeVerify {
                 require(!contentType.startsWith("text/html") && !contentType.startsWith("application/json")) {
                     "返回了非安装包内容($contentType)"
                 }
+                var checked = false
+                var total = 0L
                 conn.inputStream.use { input ->
                     dest.outputStream().use { output ->
                         val buf = ByteArray(64 * 1024)
-                        var checked = false
                         var read: Int
                         while (input.read(buf).also { read = it } > 0) {
+                            total += read
+                            require(total <= 30L * 1024L * 1024L) { "热更包体积异常" }
                             if (!checked) {
                                 checked = true
                                 require(read >= 2 && buf[0] == 0x50.toByte() && buf[1] == 0x4B.toByte()) { "不是有效 APK 包" }
@@ -352,6 +358,7 @@ internal object RuntimeVerify {
                         }
                     }
                 }
+                require(checked && total > 0L) { "下载内容为空" }
                 return
             } finally {
                 conn.disconnect()

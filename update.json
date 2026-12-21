@@ -1,27 +1,31 @@
 {
-  "version": "0.7.0",
-  "versionCode": 79,
+  "version": "0.7.3",
+  "versionCode": 82,
   "force": false,
-  "notes": "- 新增更新弹窗开关，可以在后台关掉设备上的升级提醒\n- 修复题少时一轮里反复抽到同一道题的问题\n- 加固手机和平板锁屏防切出，上滑切走会立刻拉回\n- 修复小米盒子解答题语音输入跳去别的应用且无法输入的问题\n- 修复部分电视刚开机弹出空白屏、过几分钟才正常的问题",
-  "publishedAt": "2026-12-20T12:54:48.006Z",
+  "notes": "- 优化应用内更新体验与离线提示\n- 增强安全性，修复已知问题",
+  "publishedAt": "2026-12-21T00:43:28.527Z",
   "assets": {
     "tv": {
-      "name": "StudyOnTV-Android-TV-v0.7.0.apk",
-      "url": "https://github.com/chadyi/StudyOnTV/releases/download/v0.7.0/StudyOnTV-Android-TV-v0.7.0.apk",
-      "sha256": "d9bbd24083617a5bdc9783688fa418c13444ee5af8d77624f7003464631f916d",
-      "size": 4418411
+      "name": "StudyOnTV-Android-TV-v0.7.3.apk",
+      "url": "https://github.com/chadyi/StudyOnTV/releases/download/v0.7.3/StudyOnTV-Android-TV-v0.7.3.apk",
+      "sha256": "da9272d48cba01ac1b5b1613f222ca716f1af7f363e0b849deb6516e03a41f23",
+      "size": 4454273
     },
     "mobile": {
-      "name": "StudyOnTV-Mobile-v0.7.0.apk",
-      "url": "https://github.com/chadyi/StudyOnTV/releases/download/v0.7.0/StudyOnTV-Mobile-v0.7.0.apk",
-      "sha256": "4281e0857769b3fb369ce6a8d9cc52719d030122be4c7420f17d3085ce53cd3e",
-      "size": 4418960
+      "name": "StudyOnTV-Mobile-v0.7.3.apk",
+      "url": "https://github.com/chadyi/StudyOnTV/releases/download/v0.7.3/StudyOnTV-Mobile-v0.7.3.apk",
+      "sha256": "d7ef3ef91763ec76f44ab1487269a6b1c0ca2e8e7758401be7574b25271bd361",
+      "size": 4455001
     },
     "parent": {
-      "name": "StudyOnTV-Parent-v0.7.0.apk",
-      "url": "https://github.com/chadyi/StudyOnTV/releases/download/v0.7.0/StudyOnTV-Parent-v0.7.0.apk",
-      "sha256": "89b12c1c90de9db56aaebc21f2c71c759cc54227d277820752e88f23ebbc196c",
-      "size": 837367,
+      "name": "StudyOnTV-Parent-v0.7.3.apk",
+      "url": "https://github.com/chadyi/StudyOnTV/releases/download/parent-v0.7.3/StudyOnTV-Parent-v0.7.3.apk",
+      "sha256": "9169131e5c03c2edae2227728ba5328d58ab53c17691987f6edefc7176eddb43",
+      "size": 872839,
+      "version": "0.7.3",
+      "versionCode": 82,
+      "notes": "- 提升旧版设备升级与更新检查成功率\n- 增强安全性，优化稳定性并修复已知问题",
+      "publishedAt": "2026-12-21T00:46:47.591Z",
       "pgyerUrl": "https://www.pgyer.com/tilegetijiazhangduan",
       "pgyerKey": "cf1fecd88600b38eeea69bea4cc8d1e1"
     }

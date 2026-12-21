@@ -27,10 +27,13 @@ object ParentUpdater {
     private const val KEY_DISMISSED_VERSION = "dismissed_version"
     private const val KEY_PGYER_KEY = "pgyer_key"
     private const val KEY_PGYER_URL = "pgyer_url"
+    private const val KEY_LATEST_DEVICE_VER = "latest_device_version"
 
     private const val CACHE_MS = 6L * 60 * 60 * 1000L
     private const val PGYER_CHECK_URL = "https://www.pgyer.com/apiv1/update/check"
     private const val PGYER_SDK_API_KEY = "305092bc73c180b55c26012a94809131"
+    private const val DEFAULT_PGYER_KEY = "cf1fecd88600b38eeea69bea4cc8d1e1"
+    private const val DEFAULT_PGYER_URL = "https://www.pgyer.com/tilegetijiazhangduan"
     private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 10; StudyOnTV-Parent) AppleWebKit/537.36"
     internal const val RELEASES_FALLBACK_URL = "https://github.com/chadyi/StudyOnTV/releases/latest"
 
@@ -60,6 +63,16 @@ object ParentUpdater {
         sp(context).edit().putString(KEY_DISMISSED_VERSION, version.trim()).apply()
     }
 
+    /** 已知最新受控端版本号：仅来源于 update.json 顶层受控端版本，避免家长端独立发版后误判电视为旧版。 */
+    fun knownLatestDeviceVersion(context: Context): String =
+        sp(context).getString(KEY_LATEST_DEVICE_VER, "").orEmpty().trim().removePrefix("v")
+
+    private fun recordLatestDeviceVersion(context: Context, version: String) {
+        val clean = version.trim().removePrefix("v")
+        if (clean.isEmpty()) return
+        sp(context).edit().putString(KEY_LATEST_DEVICE_VER, clean).apply()
+    }
+
     fun check(context: Context, forceRefresh: Boolean = false, onResult: (UpdateInfo?, String?) -> Unit) {
         if (BuildConfig.LOCAL_ONLY) {
             onResult(null, "仅本地版不支持在线更新")
@@ -81,8 +94,8 @@ object ParentUpdater {
 
     private fun checkNow(context: Context): Pair<UpdateInfo?, String?> {
         val prefs = sp(context)
-        val savedKey = prefs.getString(KEY_PGYER_KEY, "").orEmpty().trim()
-        val savedPgyerUrl = prefs.getString(KEY_PGYER_URL, "").orEmpty().trim()
+        val savedKey = prefs.getString(KEY_PGYER_KEY, "").orEmpty().trim().ifEmpty { DEFAULT_PGYER_KEY }
+        val savedPgyerUrl = prefs.getString(KEY_PGYER_URL, "").orEmpty().trim().ifEmpty { DEFAULT_PGYER_URL }
         val errors = ArrayList<String>()
 
         // 已有蒲公英 appKey 时优先直查蒲公英（国内直连快、无 CDN 延迟）
@@ -90,6 +103,7 @@ object ParentUpdater {
             try {
                 val pgyerRes = fetchFromPgyer(savedKey, savedPgyerUrl, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
                 if (pgyerRes != null) {
+                    if (knownLatestDeviceVersion(context).isEmpty()) refreshLatestDeviceVersionQuietly(context)
                     saveCheckResult(context, pgyerRes)
                     ParentDiag.info("Update", "pgyer found v${pgyerRes.version}")
                     return pgyerRes to null
@@ -191,7 +205,10 @@ object ParentUpdater {
 
     private fun cacheManifestPgyerMeta(context: Context, jsonText: String) {
         try {
-            val parent = JSONObject(jsonText).optJSONObject("assets")?.optJSONObject("parent") ?: return
+            val root = JSONObject(jsonText)
+            val manifestVer = root.optString("version").trim()
+            if (manifestVer.isNotEmpty()) recordLatestDeviceVersion(context, manifestVer)
+            val parent = root.optJSONObject("assets")?.optJSONObject("parent") ?: return
             val key = parent.optString("pgyerKey").trim()
             val url = parent.optString("pgyerUrl").trim()
             val edit = sp(context).edit()
@@ -199,6 +216,15 @@ object ParentUpdater {
             if (url.startsWith("https://www.pgyer.com/")) edit.putString(KEY_PGYER_URL, url)
             edit.apply()
         } catch (_: Exception) { }
+    }
+
+    private fun refreshLatestDeviceVersionQuietly(context: Context) {
+        for (url in MANIFEST_URLS) {
+            try {
+                cacheManifestPgyerMeta(context, httpGet(url))
+                return
+            } catch (_: Exception) { }
+        }
     }
 
     private fun saveCheckResult(context: Context, info: UpdateInfo?) {
@@ -252,20 +278,22 @@ object ParentUpdater {
         currentVersionCode: Int
     ): UpdateInfo? {
         val root = JSONObject(jsonText)
-        val ver = root.optString("version").trim().removePrefix("v")
-        val code = root.optInt("versionCode", 0)
+        val parent = root.optJSONObject("assets")?.optJSONObject("parent")
+        val ver = parent?.optString("version")?.trim()?.removePrefix("v").orEmpty()
+            .ifEmpty { root.optString("version").trim().removePrefix("v") }
+        val code = parent?.optInt("versionCode", 0)?.takeIf { it > 0 } ?: root.optInt("versionCode", 0)
         if (ver.isEmpty()) return null
         if (!isNewer(ver, currentVersion) && !(ver == currentVersion && code > currentVersionCode)) return null
-        val parent = root.optJSONObject("assets")?.optJSONObject("parent")
         val pgyerUrl = parent?.optString("pgyerUrl").orEmpty().trim()
         val assetUrl = parent?.optString("url").orEmpty().trim()
         val pgyerKey = parent?.optString("pgyerKey").orEmpty().trim()
         val primary = resolveDownloadUrl(pgyerUrl, assetUrl)
         val fallback = if (assetUrl.startsWith("https://") && assetUrl != primary) assetUrl else RELEASES_FALLBACK_URL
+        val notes = parent?.optString("notes")?.trim().orEmpty().ifEmpty { root.optString("notes").trim() }
         return UpdateInfo(
             version = ver,
             versionCode = code,
-            notes = root.optString("notes").trim(),
+            notes = notes,
             pageUrl = primary,
             fallbackUrl = fallback,
             pgyerKey = pgyerKey,
