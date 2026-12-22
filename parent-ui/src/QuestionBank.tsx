@@ -1,11 +1,11 @@
 import { t } from '@/i18n';
 import { useEffect, useReducer, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowLeft, Info } from 'lucide-react';
+import { Info } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { InlineConfirmBar } from '@/components/ui/inline-confirm';
 import { api } from './api';
-import { consumeOpenBankMarket } from './components/remote/HomeActionNotices';
+import { consumeOpenBankMarket } from './components/remote/TodayTodoList';
 import { loadViewPref, saveViewPref, useViewPref } from './lib/view-prefs';
 import {
   activeFilterCount,
@@ -263,7 +263,6 @@ export default function QuestionBank({
             className="-ms-2 h-8 gap-1 px-2 text-sm text-muted-foreground hover:text-foreground"
             onClick={onBackToBanks}
           >
-            <ArrowLeft className="size-4" />
             <span>{t('v4.studyBackToBanks')}</span>
           </Button>
           <span className="truncate text-sm font-medium text-foreground">{activeBankTitle}</span>
@@ -328,9 +327,9 @@ export default function QuestionBank({
         totalPausedCount={Number(meta.paused || 0)}
         status={filter.status}
         bankFilter={filter.bank}
+        bankLocked={typeof lockedBank === 'string' && !!lockedBank}
         banks={meta.banks}
         bulkPending={bulkDelete.isPending || bulkPause.isPending || restoreAllPaused.isPending}
-        deletePending={deleting.isPending}
         deleteBankPending={deleteBank.isPending}
         onPage={goPage}
         onToggle={toggle}
@@ -343,7 +342,6 @@ export default function QuestionBank({
         onClearSelection={() => setSelected([])}
         onOpen={setDrawer}
         onEdit={startEdit}
-        onRemove={q => deleting.mutate(q.id)}
         onDeleteBank={bank => deleteBank.mutate(bank)}
         onBulkPause={enabled => bulkPause.mutate({ ids: selected, enabled })}
         onBulkDelete={() => bulkDelete.mutate(selected)}

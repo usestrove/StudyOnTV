@@ -1,15 +1,15 @@
 {
-  "runtimeVersion": "1.4.7",
-  "runtimeCode": 15,
+  "runtimeVersion": "1.4.10",
+  "runtimeCode": 18,
   "minHostApi": 5,
   "maxHostApi": 5,
-  "notes": "- 管理首页设备状态行实时展示当前前台正在使用的应用名称（如视频软件、系统桌面等）",
-  "publishedAt": "2026-12-21T17:30:37.084Z",
+  "notes": "- 家长面板视觉更新：去掉多余描边与装饰图标，采用柔和蓝灰页底与白色卡片层次，常用操作改为浅蓝胶囊按钮\n- 「设置」回归主导航第五项，左上角孩子切换器新增固定色头像，搜索改为手机电脑统一的常驻搜索框\n- 统一今天、趋势与使用记录按天柱状图，修复窄屏长文案截断与长昵称撑破顶栏问题",
+  "publishedAt": "2026-12-22T08:34:07.385Z",
   "apk": {
-    "name": "StudyOnTV-Runtime-v1.4.7.apk",
-    "url": "https://raw.githubusercontent.com/chadyi/StudyOnTV/2db85b051de3d3906ea9272b17b20f0c089a9053/StudyOnTV-Runtime-v1.4.7.apk",
-    "sha256": "0571c6c5806e8dfd2970deebea874c5801dcc2fe2516e4b459c057707dee23c2",
-    "size": 2149217,
+    "name": "StudyOnTV-Runtime-v1.4.10.apk",
+    "url": "https://raw.githubusercontent.com/chadyi/StudyOnTV/f169bd5447822a5606829788cffd0921f3a75a02/StudyOnTV-Runtime-v1.4.10.apk",
+    "sha256": "971bbe98a789d9b763a6890eda05a6d94ae730076f04f86e43c02c0ea430fc4b",
+    "size": 2139364,
     "pgyerUrl": "https://www.pgyer.com/studyontvruntime",
     "pgyerAppKey": "e15bb53f548ca68a5375c88b84933048"
   }

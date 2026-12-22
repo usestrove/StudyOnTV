@@ -1,14 +1,14 @@
 import { t } from '@/i18n';
 import { useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { ArchiveRestore, Download, LoaderCircle, Upload } from 'lucide-react';
+import { LoaderCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/api';
 import { readFileText } from '@/document-import';
 import { browserFileDropAvailable, singleFileDrop } from '@/file-drop';
 import { download } from '@/components/bank/shared';
 import { Button } from '@/components/ui/button';
-import { SettingsGroup, SettingsRow } from '@/components/settings/SettingsGroup';
+import { ListGroup, ListRow } from '@/components/ui/list';
 
 export default function DeviceBackupSection() {
   const client = useQueryClient();
@@ -84,14 +84,14 @@ export default function DeviceBackupSection() {
   const activeMode = restoreBackup.isPending ? restoreBackup.variables?.mode : undefined;
 
   return (
-    <SettingsGroup id="setting-backup" title={t('device.t008')}>
-      <SettingsRow title={t('device.t009')}>
+    <ListGroup id="setting-backup" title={t('device.t008')}>
+      <ListRow title={t('device.t009')}>
         <Button size="sm" variant="outline" disabled={exportingBackup} onClick={handleExportBackup}>
-          {exportingBackup ? <LoaderCircle className="animate-spin" /> : <Download />}
+          {exportingBackup ? <LoaderCircle className="animate-spin" /> : null}
           {exportingBackup ? t('device.t010') : t('device.t009')}
         </Button>
-      </SettingsRow>
-      <SettingsRow title={t('device.t011')}>
+      </ListRow>
+      <ListRow title={t('device.t011')}>
         <div
           className="flex items-center justify-end gap-2 rounded-md data-[file-drag]:bg-accent"
           {...(canDrop ? singleFileDrop(readBackupFile, backupBusy) : {})}
@@ -110,15 +110,14 @@ export default function DeviceBackupSection() {
           />
           {canDrop && <span className="hidden text-xs text-muted-foreground can-hover:inline">{t('device.t012')}</span>}
           <Button size="sm" variant="outline" disabled={backupBusy} onClick={() => backupFileRef.current?.click()}>
-            {readingBackup ? <LoaderCircle className="animate-spin" /> : <Upload />}
+            {readingBackup ? <LoaderCircle className="animate-spin" /> : null}
             {readingBackup ? t('device.t013') : t('device.t014')}
           </Button>
         </div>
-      </SettingsRow>
+      </ListRow>
       {pendingBackup && (
         <div role="alert" className="space-y-2.5 py-3.5">
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <ArchiveRestore className="size-3.5 shrink-0 text-primary" />
             <span className="min-w-0 truncate font-mono text-foreground">{pendingBackup.fileName}</span>
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
@@ -136,6 +135,6 @@ export default function DeviceBackupSection() {
           </div>
         </div>
       )}
-    </SettingsGroup>
+    </ListGroup>
   );
 }

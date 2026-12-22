@@ -1,16 +1,16 @@
 import { t } from '@/i18n';
 import { useState, type KeyboardEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Lock, Pencil, Plus } from 'lucide-react';
+import { Lock, Pencil } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Field, FieldLabel } from '@/components/ui/field';
 import { InlineConfirmBar } from '@/components/ui/inline-confirm';
 import { Input } from '@/components/ui/input';
-import { SettingsGroup, SettingsRow } from '@/components/settings/SettingsGroup';
 import { api } from './api';
-import { invalidateChildScopedQueries } from './components/ChildSwitcherBar';
+import { invalidateChildScopedQueries } from './components/ChildMenu';
+import { ListGroup, ListRow } from '@/components/ui/list';
 
 type ChildDraft = {
   mode: 'add' | 'edit';
@@ -131,7 +131,7 @@ export default function ChildrenPanel({ sessionId }: { sessionId: number }) {
   );
 
   return (
-    <SettingsGroup id="setting-children" title={t('children.t003')} hint={`${items.length} / ${MAX_CHILDREN}`}>
+    <ListGroup id="setting-children" title={t('children.t003')} hint={`${items.length} / ${MAX_CHILDREN}`}>
       {query.error && (
         <p role="alert" className="my-3 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
           {t('children.t005')}{(query.error as any).message || t('children.t006')}
@@ -141,14 +141,14 @@ export default function ChildrenPanel({ sessionId }: { sessionId: number }) {
         draft?.mode === 'edit' && draft.id === child.id ? (
           <div key={child.id}>{form}</div>
         ) : (
-          <div key={child.id} className="flex items-center gap-3 py-3.5">
+          <div key={child.id} className="flex min-h-14 items-center gap-3 py-2">
             <button
               type="button"
               aria-label={t('children.t012', { p1: child.name })}
               className="flex min-w-0 flex-1 items-center gap-2 text-left"
               onClick={() => setDraft({ mode: 'edit', id: child.id, name: child.name, pin: '', hasPin: !!child.hasPin })}
             >
-              <span className="truncate text-sm text-foreground">{child.name}</span>
+              <span className="truncate text-[15px] font-medium text-foreground">{child.name}</span>
               {child.active && <Badge variant="secondary">{t('children.t008')}</Badge>}
               {child.hasPin && <Lock className="size-3.5 shrink-0 text-muted-foreground" aria-label={t('children.t009')} />}
               <Pencil className="ms-auto size-3.5 shrink-0 text-muted-foreground" />
@@ -157,7 +157,7 @@ export default function ChildrenPanel({ sessionId }: { sessionId: number }) {
               <Button
                 type="button"
                 size="sm"
-                variant="outline"
+                variant="tonal"
                 disabled={busy === 'switch'}
                 onClick={() => run('switch', '/api/children/switch', 'POST', { id: child.id }, t('children.t010', { p1: child.name }))}
               >
@@ -172,13 +172,13 @@ export default function ChildrenPanel({ sessionId }: { sessionId: number }) {
         form
       ) : (
         items.length < MAX_CHILDREN && (
-          <SettingsRow
-            title={<span className="inline-flex items-center gap-1.5 text-primary"><Plus className="size-4" />{t('children.t004')}</span>}
+          <ListRow
+            title={<span className="inline-flex items-center gap-1.5 text-primary">{t('children.t004')}</span>}
             chevron={false}
             onClick={() => setDraft({ mode: 'add', id: '', name: '', pin: '', hasPin: false })}
           />
         )
       )}
-    </SettingsGroup>
+    </ListGroup>
   );
 }

@@ -1,25 +1,18 @@
 import { t } from '@/i18n';
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  BellRing,
-  ChevronRight,
-  ClipboardCheck,
-  LockKeyhole,
-  LockKeyholeOpen,
-  SlidersHorizontal,
-} from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from './api';
 import RemoteActionDialog, { type CustomRemoteAction } from './components/remote/RemoteActionDialog';
 import ReminderDialog from './components/remote/ReminderDialog';
-import HomeActionNotices from './components/remote/HomeActionNotices';
 import RemoteSummaryCard from './components/remote/RemoteSummaryCard';
-import TodayDeviceStatusRow from './components/remote/TodayDeviceStatusRow';
+import TodayTodoList, { permissionIssues } from './components/remote/TodayTodoList';
+import WeekPractice from './components/remote/WeekPractice';
+import PageColumns from './components/PageColumns';
 import { defaults } from './schema';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { FieldDescription } from '@/components/ui/field';
+import { ListGroup, ListRow } from '@/components/ui/list';
 
 const fmt = (seconds: number) => {
   const minutes = Math.ceil(seconds / 60);
@@ -73,7 +66,11 @@ export default function RemotePage({
     queryKey: ['history', sessionId],
     queryFn: () => api('/api/history?days=7'),
   });
-  const days = history.data?.items || [];
+  const todayRecord = history.data?.items?.[0];
+  const todayAccuracy =
+    Number(todayRecord?.answered) > 0 && Number.isFinite(Number(todayRecord?.accuracy))
+      ? Math.round(Number(todayRecord.accuracy))
+      : null;
   const learning = state?.learning;
   const study = state?.study || {};
   const supervisionEnabled = state?.config?.supervisionEnabled !== false;
@@ -190,113 +187,67 @@ export default function RemotePage({
             ? t('remote.t028')
             : reasonText[learning.reason] || t('remote.t121');
 
-  const goalQuestions = Number(state.config?.dailyFreeAfterQuestions || 0);
-  const planSummary = !supervisionEnabled
-    ? t('v4.todayRuleSummaryStudyOnly', { p1: state.config?.questionsPerRound || 0 })
-    : goalQuestions > 0
-      ? t('v4.todayRuleSummaryGoal', { p1: goalQuestions })
-      : t('remote.planSummary', {
-          p1: state.config?.questionsPerRound || 0,
-          p2: state.config?.difficultyRewardEnabled
-            ? t('remote.t138')
-            : t('remote.t139', { p1: state.config?.sessionMinutes || 0 }),
-        });
-
   return (
-    <div className="space-y-4 pb-6">
-      <HomeActionNotices
-        supervisionEnabled={supervisionEnabled}
-        questionCount={state?.questions}
-        device={liveDevice}
-        update={update}
-        localOnly={localOnly}
-      />
-
-      <RemoteSummaryCard
-        sessionId={sessionId}
-        supervisionEnabled={supervisionEnabled}
-        quickStudy={quickStudy}
-        questionCount={state?.questions}
-        study={study}
-        learning={learning}
-        config={state.config}
-        mode={mode}
-        statusLabel={statusLabel}
-        used={used}
-        limit={limit}
-        blocked={blocked}
-        unlimited={unlimited}
-        untilShutdown={untilShutdown}
-        remaining={remaining}
-        pending={run.isPending}
-        switching={switchMode.isPending}
-        onCancelOverride={() => go('cancel', 0, t('remote.t143'))}
-        onOpenUnlock={() => open('unlock')}
-        onOpenLock={() => open('lock')}
-        onOpenCredit={() => {
-          setAdjustSign(1);
-          setCustom({ mode: 'credit', minutes: '15' });
-        }}
-        onEnableQuickStudy={() =>
-          switchMode.mutate({ memorizeFirst: true, spacedRepetitionEnabled: true })
-        }
-      />
-
-      <section className="overflow-hidden rounded-2xl bg-card dark:border dark:border-border">
-        <TodayDeviceStatusRow sessionId={sessionId} device={liveDevice} />
-        <div className="ms-12 h-px bg-border/80" />
-        <button
-          type="button"
-          onClick={() => (location.hash = '/rules')}
-          className="flex w-full items-center gap-3.5 px-4 py-3.5 text-left transition-colors active:bg-accent"
-        >
-          <SlidersHorizontal className="size-[18px] shrink-0 text-foreground/75" />
-          <span className="min-w-0 flex-1 text-[15px]">{t('v4.todayCurrentRule')}</span>
-          <span className="truncate text-sm text-muted-foreground">{planSummary}</span>
-          <ChevronRight className="size-4 shrink-0 text-muted-foreground/60" />
-        </button>
-        <div className="ms-12 h-px bg-border/80" />
-        <button type="button" onClick={() => setReminderOpen(true)} className="flex w-full items-center gap-3.5 px-4 py-3.5 text-left transition-colors active:bg-accent">
-          <BellRing className="size-[18px] shrink-0 text-foreground/75" />
-          <span className="min-w-0 flex-1 text-[15px]">{t('reminder.entryTitle')}</span>
-          <span className="truncate text-sm text-muted-foreground">{t('reminder.entryHint')}</span>
-          <ChevronRight className="size-4 shrink-0 text-muted-foreground/60" />
-        </button>
-
-        {pendingCount > 0 && (
+    <>
+      <PageColumns
+        main={
           <>
-            <div className="ms-12 h-px bg-border/80" />
-            <button
-              type="button"
-              onClick={() => (location.hash = '/grading')}
-              className="flex w-full items-center gap-3.5 px-4 py-3.5 text-left transition-colors active:bg-accent"
-            >
-              <ClipboardCheck className="size-[18px] shrink-0 text-amber-600 dark:text-amber-400" />
-              <span className="min-w-0 flex-1 text-[15px]">{t('remote.t144')}</span>
-              <Badge variant="destructive" className="h-5 px-1.5 text-[11px] tabular-nums">
-                {pendingCount}
-              </Badge>
-              <ChevronRight className="size-4 shrink-0 text-muted-foreground/60" />
-            </button>
+            <RemoteSummaryCard
+              className="order-1"
+              supervisionEnabled={supervisionEnabled}
+              quickStudy={quickStudy}
+              questionCount={state?.questions}
+              study={study}
+              learning={learning}
+              config={state.config}
+              mode={mode}
+              statusLabel={statusLabel}
+              used={used}
+              limit={limit}
+              blocked={blocked}
+              unlimited={unlimited}
+              untilShutdown={untilShutdown}
+              remaining={remaining}
+              pending={run.isPending}
+              switching={switchMode.isPending}
+              onCancelOverride={() => go('cancel', 0, t('remote.t143'))}
+              onOpenUnlock={() => open('unlock')}
+              onOpenLock={() => open('lock')}
+              onOpenCredit={() => {
+                setAdjustSign(1);
+                setCustom({ mode: 'credit', minutes: '15' });
+              }}
+              onOpenReminder={() => setReminderOpen(true)}
+              onEnableQuickStudy={() =>
+                switchMode.mutate({ memorizeFirst: true, spacedRepetitionEnabled: true })
+              }
+            />
+            <WeekPractice
+              className="order-3"
+              days={history.data?.items || []}
+              answered={Number(study.todayAnswered) || 0}
+              accuracy={todayAccuracy}
+            />
           </>
-        )}
-
-        {supervisionEnabled && (!mode || mode === 'indefinite') && (
+        }
+        aside={
           <>
-            <div className="ms-12 h-px bg-border/80" />
-            {mode === 'indefinite' ? (
-              <button
-                type="button"
-                disabled={run.isPending}
-                onClick={() => go('cancel', 0, t('remote.t145'))}
-                className="flex w-full items-center gap-3.5 px-4 py-3.5 text-left text-primary transition-colors active:bg-accent"
-              >
-                <LockKeyhole className="size-[18px] shrink-0" />
-                <span className="min-w-0 flex-1 text-[15px] font-medium">{t('remote.t146')}</span>
-                <ChevronRight className="size-4 shrink-0 opacity-60" />
-              </button>
-              ) : confirmOpen ? (
-              <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+            <TodayTodoList
+              className={permissionIssues(liveDevice, supervisionEnabled).length > 0 ? 'order-first' : 'order-2'}
+              supervisionEnabled={supervisionEnabled}
+              pendingReviews={pendingCount}
+              questionCount={state?.questions}
+              device={liveDevice}
+              update={update}
+              localOnly={localOnly}
+            />
+            {/* 管控中时提醒在表盘卡片里；纯学习模式没有那排操作，单独给一行入口 */}
+            {(!supervisionEnabled || !mode) && <ListGroup className="order-4">
+              {!supervisionEnabled && (
+                <ListRow title={t('reminder.entryTitle')} hint={t('reminder.entryHint')} onClick={() => setReminderOpen(true)} />
+              )}
+              {supervisionEnabled && !mode && (confirmOpen ? (
+              <div role="alert" className="flex flex-wrap items-center justify-between gap-2 py-3">
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="text-sm font-medium text-destructive">{t('remote.t151')}</div>
                   <div className="text-xs text-muted-foreground">{t('remote.t152')}</div>
@@ -318,51 +269,13 @@ export default function RemotePage({
                   </Button>
                 </div>
               </div>
-            ) : (
-              <button
-                type="button"
-                disabled={run.isPending}
-                onClick={() => setConfirmOpen(true)}
-                className="flex w-full items-center gap-3.5 px-4 py-3.5 text-left text-destructive transition-colors active:bg-accent"
-              >
-                <LockKeyholeOpen className="size-[18px] shrink-0" />
-                <span className="min-w-0 flex-1 text-[15px]">{t('remote.t147')}</span>
-                <ChevronRight className="size-4 shrink-0 opacity-60" />
-              </button>
-            )}
+              ) : (
+                <ListRow title={t('remote.t147')} disabled={run.isPending} onClick={() => setConfirmOpen(true)} />
+              ))}
+            </ListGroup>}
           </>
-        )}
-      </section>
-
-      <section className="space-y-2">
-        <p className="px-1 text-xs font-medium text-muted-foreground">{t('remote.t148')}</p>
-        <div className="overflow-hidden rounded-2xl bg-card dark:border dark:border-border">
-          <div className="px-4 py-1">
-            {days.length ? (
-              <div className="divide-y divide-border/60 text-sm">
-                {days.map((day: any) => (
-                  <div key={day.label} className="flex items-center justify-between py-3 tabular-nums">
-                    <span className="font-medium text-foreground">{day.label}</span>
-                    <span className="text-xs text-muted-foreground">
-                      {day.answered} {t('remote.t149')} {day.accuracy}% · {Number(day.watch).toFixed(0)} {t('common.t024')}</span>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="py-6 text-center text-xs text-muted-foreground">{t('remote.t150')}</p>
-            )}
-          </div>
-          <div className="h-px bg-border/80" />
-          <button
-            type="button"
-            onClick={() => (location.hash = '/records')}
-            className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-sm font-medium text-primary transition-colors active:bg-accent"
-          >
-            <span className="truncate">{t('v4.todayViewRecords')}</span>
-            <ChevronRight className="size-4 shrink-0 opacity-70" />
-          </button>
-        </div>
-      </section>
+        }
+      />
 
       <RemoteActionDialog
         custom={custom}
@@ -375,6 +288,6 @@ export default function RemotePage({
         onSubmit={submitCustom}
       />
       <ReminderDialog open={reminderOpen} onOpenChange={setReminderOpen} />
-    </div>
+    </>
   );
 }

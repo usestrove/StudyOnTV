@@ -1,16 +1,9 @@
+import { Segmented } from '@/components/ui/segmented';
 import { t } from '@/i18n';
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  BookCheck,
-  BookX,
-  CheckCircle2,
-  LoaderCircle,
-  PlusCircle,
-  Search,
-  Sparkles,
-  X,
-} from 'lucide-react';
+import { LoaderCircle, Search, X } from 'lucide-react';
+import { LoadingState } from '@/components/ui/loading-state';
 import { toast } from 'sonner';
 import { api } from './api';
 import { useViewPref } from './lib/view-prefs';
@@ -212,31 +205,19 @@ export default function WrongBookPage({
 
   return (
     <div className="space-y-3 pb-6">
-      <div className="space-y-3 rounded-2xl bg-card px-4 py-3 dark:border dark:border-border">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex rounded-lg bg-secondary p-0.5 text-xs" role="tablist" aria-label={t('wrong.t034')}>
-            {(['current', 'ever'] as const).map(mode => {
-              const active = scope === mode;
-              return (
-                <button
-                  key={mode}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => {
-                    setScope(mode);
-                    setSelected([]);
-                  }}
-                  className={`rounded-md px-2.5 py-1 transition-colors ${
-                    active ? 'bg-card font-medium text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  {mode === 'current' ? t('wrong.t035') : t('wrong.t036')}
-                </button>
-              );
-            })}
-          </div>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+      <div className="surface space-y-4 p-5">
+        <Segmented
+          stretch
+          label={t('wrong.t034')}
+          value={scope}
+          onChange={mode => {
+            setScope(mode);
+            setSelected([]);
+          }}
+          options={[['current', t('wrong.t035')], ['ever', t('wrong.t036')]] as const}
+        />
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+          <div className="flex items-center gap-4 text-sm">
             <span className="inline-flex items-baseline gap-1.5">
               <span className="text-xs text-muted-foreground">{t('common.t004')}</span>
               <span className="text-lg font-semibold tabular-nums">{total}</span>
@@ -244,36 +225,17 @@ export default function WrongBookPage({
             <span className="inline-flex items-baseline gap-1.5">
               <span className="text-xs text-muted-foreground">{t('wrong.t015')}</span>
               <span className="text-lg font-semibold tabular-nums">{extraPool}</span>
-              {extraQueueSet.size > 0 && (
-                <span className="text-[11px] text-muted-foreground tabular-nums">{t('wrong.t016')} {extraQueueSet.size}）
-                </span>
-              )}
             </span>
           </div>
-        </div>
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5">
-          <WrongExtractBar
-            sessionId={sessionId}
-            items={items}
-            selectedIds={selected}
-            total={total}
-            scope={scope}
-            subject={subject}
-            level={level}
-            keyword={debouncedKeyword}
-            childName={activeChildName}
-            disabled={busy || wrongQuery.isLoading}
-          />
-          <div className="flex items-center gap-2">
-            {extraPool > 0 && <ClearExtraPoolButton sessionId={sessionId} count={extraPool} />}
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {extraPool > 0 && <ClearExtraPoolButton sessionId={sessionId} count={extraPool} variant="ghost" />}
             <Button
               type="button"
               size="sm"
-              className="h-8 text-xs"
               disabled={busy || items.length === 0 || unqueuedVisibleIds.length === 0}
               onClick={() => addExtra.mutate(unqueuedVisibleIds)}
             >
-              {addExtra.isPending ? <LoaderCircle className="animate-spin" /> : <Sparkles className="size-3.5" />}
+              {addExtra.isPending ? <LoaderCircle className="animate-spin" /> : null}
               {unqueuedVisibleIds.length === 0 && items.length > 0 ? t('wrong.t017') : t('wrong.t018')}
             </Button>
           </div>
@@ -281,7 +243,7 @@ export default function WrongBookPage({
       </div>
 
       <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
-        <InputGroup className="col-span-2 h-9 min-w-0 bg-card sm:min-w-[180px] sm:flex-1">
+        <InputGroup className="col-span-2 min-w-0 bg-card sm:min-w-[180px] sm:flex-1">
           <InputGroupAddon>
             <Search />
           </InputGroupAddon>
@@ -339,30 +301,39 @@ export default function WrongBookPage({
                 type="button"
                 size="sm"
                 variant="outline"
-                className="h-7 px-2.5 text-xs"
                 disabled={busy}
                 onClick={() => addExtra.mutate(selected)}
               >
-                <PlusCircle className="size-3.5" />{t('wrong.t007')}</Button>
+                {t('wrong.t007')}</Button>
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                className="h-7 px-2.5 text-xs"
                 disabled={busy}
                 onClick={() => markMastered.mutate(selected)}
               >
-                <CheckCircle2 className="size-3.5" />{t('wrong.t008')}</Button>
+                {t('wrong.t008')}</Button>
             </div>
           )}
+          <WrongExtractBar
+            sessionId={sessionId}
+            items={items}
+            selectedIds={selected}
+            total={total}
+            scope={scope}
+            subject={subject}
+            level={level}
+            keyword={debouncedKeyword}
+            childName={activeChildName}
+            disabled={busy || wrongQuery.isLoading}
+          />
         </div>
       )}
 
       {wrongQuery.isLoading ? (
-        <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
-          <LoaderCircle className="size-4 animate-spin" />{t('wrong.t026')}</div>
+        <LoadingState className="py-16">{t('wrong.t026')}</LoadingState>
       ) : wrongQuery.isError ? (
-        <Card className="py-10 text-center shadow-xs">
+        <Card className="py-10 text-center">
           <CardContent className="space-y-2">
             <p className="text-sm font-medium text-destructive">{t('wrong.t027')}</p>
             <p className="text-xs text-muted-foreground">
@@ -372,12 +343,12 @@ export default function WrongBookPage({
           </CardContent>
         </Card>
       ) : items.length === 0 ? (
-        <Card className="py-12 text-center shadow-xs">
+        <Card className="py-12 text-center">
           <CardContent className="flex flex-col items-center gap-2.5">
             {hasFilter ? (
-              <BookX className="size-8 text-muted-foreground/60" />
+              null
             ) : (
-              <BookCheck className="size-8 text-emerald-500/80" />
+              null
             )}
             <p className="text-sm font-medium">
               {hasFilter ? t('wrong.t029') : t('wrong.t030')}

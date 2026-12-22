@@ -1,6 +1,6 @@
 import { t } from '@/i18n';
 import { useEffect, useState } from 'react';
-import { ChevronRight, Sparkles } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -11,6 +11,7 @@ import { QuickCopyWrongButton } from '@/components/wrong-book/WrongExtractBar';
 import type { WrongScope } from '@/lib/wrong-export';
 import { accuracyTone, clampPercent, toNumber } from './record-metrics';
 import SubjectDetailDialog, { isUncategorizedSubject, type SubjectSummary } from './SubjectDetailDialog';
+import { GroupTitle } from '@/components/ui/list';
 
 type Props = {
   sessionId: number;
@@ -57,13 +58,13 @@ export default function LearningDiagnosisSection({
   }, [activeChild]);
 
   return (
-    <div className="space-y-5">
-      <section className="space-y-2">
+    <div className="space-y-6">
+      <section className="space-y-2.5">
         <div className="flex items-center justify-between px-1">
-          <h3 className="text-xs font-medium text-muted-foreground">{t('records.t017')}</h3>
+          <GroupTitle>{t('records.t017')}</GroupTitle>
           <span className="text-xs text-muted-foreground tabular-nums">{t('common.t017')} {matTotal} {t('common.t009')}</span>
         </div>
-        <div className="rounded-2xl bg-card p-5 dark:border dark:border-border">
+        <div className="surface p-5">
           {matTotal === 0 ? (
             <FieldDescription className="py-4 text-center">{t('records.t018')}</FieldDescription>
           ) : (
@@ -74,9 +75,9 @@ export default function LearningDiagnosisSection({
                 aria-label={t('records.t019')}
               >
                 {[
-                  { key: 'mature', count: matMature, cls: 'bg-emerald-500', label: t('records.t020') },
+                  { key: 'mature', count: matMature, cls: 'bg-chart-2', label: t('records.t020') },
                   { key: 'young', count: matYoung, cls: 'bg-primary', label: t('records.t021') },
-                  { key: 'learning', count: matLearning, cls: 'bg-amber-500', label: t('records.t022') },
+                  { key: 'learning', count: matLearning, cls: 'bg-chart-3', label: t('records.t022') },
                   { key: 'unseen', count: matUnseen, cls: 'bg-muted-foreground/30', label: t('records.t023') },
                 ].map(seg =>
                   seg.count > 0 ? (
@@ -89,21 +90,21 @@ export default function LearningDiagnosisSection({
                   ) : null,
                 )}
               </div>
-              <div className="grid grid-cols-2 gap-3 text-center sm:grid-cols-4 sm:gap-2">
+              <div className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-4">
                 {[
-                  { label: t('records.t020'), count: matMature, dot: 'bg-emerald-500' },
+                  { label: t('records.t020'), count: matMature, dot: 'bg-chart-2' },
                   { label: t('records.t021'), count: matYoung, dot: 'bg-primary' },
-                  { label: t('records.t022'), count: matLearning, dot: 'bg-amber-500' },
+                  { label: t('records.t022'), count: matLearning, dot: 'bg-chart-3' },
                   { label: t('records.t023'), count: matUnseen, dot: 'bg-muted-foreground/40' },
                 ].map(item => (
                   <div key={item.label} className="min-w-0">
-                    <div className="flex items-center justify-center gap-1.5 text-xs text-muted-foreground">
+                    <div className="flex items-center gap-1.5 text-[13px] text-muted-foreground">
                       <span className={`size-2 shrink-0 rounded-full ${item.dot}`} />
                       <span className="truncate">{item.label}</span>
                     </div>
-                    <div className="mt-1 text-base font-semibold tabular-nums">{item.count}</div>
-                    <div className="text-[11px] text-muted-foreground tabular-nums">
-                      {Math.round((item.count * 100) / matTotal)}%
+                    <div className="mt-1 text-xl font-semibold tabular-nums">
+                      {item.count}
+                      <span className="ms-1.5 text-[13px] font-normal text-muted-foreground">{Math.round((item.count * 100) / matTotal)}%</span>
                     </div>
                   </div>
                 ))}
@@ -113,9 +114,9 @@ export default function LearningDiagnosisSection({
         </div>
       </section>
 
-      <section className="space-y-2">
-        <h3 className="px-1 text-xs font-medium text-muted-foreground">{t('records.t025')}</h3>
-        <div className="overflow-hidden rounded-2xl bg-card px-4 py-1 dark:border dark:border-border">
+      <section className="space-y-2.5">
+        <GroupTitle className="px-1">{t('records.t025')}</GroupTitle>
+        <div className="surface overflow-hidden px-5 py-1">
           <div className="divide-y divide-border/70">
           {bySubject.length === 0 ? (
             <FieldDescription className="py-8 text-center">{t('records.t026')}</FieldDescription>
@@ -129,10 +130,10 @@ export default function LearningDiagnosisSection({
                const wrong = Math.max(0, toNumber(item.wrong ?? item.wrongCount));
                const tone = accuracyTone(acc, answered > 0);
                return (
-                 <div key={`${subj}-${idx}`} className="space-y-2.5 py-3.5">
+                 <div key={`${subj}-${idx}`} className="space-y-2 py-4">
                    <div className="flex items-center justify-between gap-2">
-                     <div className="flex min-w-0 flex-wrap items-center gap-2">
-                       <span className="text-sm font-medium">{subj}</span>
+                     <div className="flex min-w-0 flex-wrap items-center gap-x-2">
+                       <span className="text-[15px] font-medium">{subj}</span>
                        <span className="text-xs text-muted-foreground tabular-nums">
                          {mastered}/{total} {t('common.t009')}</span>
                        {answered > 0 && (
@@ -146,7 +147,7 @@ export default function LearningDiagnosisSection({
                            type="button"
                            size="sm"
                            variant="ghost"
-                           className="h-7 px-2 text-xs text-rose-600 hover:text-rose-700 dark:text-rose-400"
+                           className="px-2.5 text-destructive hover:text-destructive"
                            onClick={() => onOpenWrongBook({ subject: wrongSubjectKey(subj), scope: 'current' })}
                          >
                            {t('records.t031')} {wrong}
@@ -156,7 +157,7 @@ export default function LearningDiagnosisSection({
                          type="button"
                          size="sm"
                          variant="ghost"
-                         className="h-7 shrink-0 gap-0.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+                         className="-me-2.5 shrink-0 gap-0.5 px-2.5 text-muted-foreground hover:text-foreground"
                          onClick={() =>
                            setDetailSubject({
                              subject: subj,
@@ -171,7 +172,7 @@ export default function LearningDiagnosisSection({
                        </Button>
                      </div>
                    </div>
-                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+                   <div className="h-2 w-full overflow-hidden rounded-full bg-secondary">
                      <span
                        className={`block h-full rounded-full ${answered > 0 ? tone.dot : 'bg-primary'}`}
                        style={{ width: `${answered > 0 ? acc : 0}%` }}
@@ -185,9 +186,9 @@ export default function LearningDiagnosisSection({
         </div>
       </section>
 
-      <section className="space-y-2">
+      <section className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-          <h3 className="text-xs font-medium text-muted-foreground">{t('records.t029')}</h3>
+          <GroupTitle>{t('records.t029')}</GroupTitle>
           {hardQuestions.length > 0 && (
             <div className="flex items-center gap-1">
               <QuickCopyWrongButton scope="ever" childName={childName} bySubject={subjectOverviews} />
@@ -195,7 +196,7 @@ export default function LearningDiagnosisSection({
                 type="button"
                 size="sm"
                 variant="ghost"
-                className="h-7 gap-0.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+                className="-me-2.5 gap-0.5 px-2.5 text-muted-foreground hover:text-foreground"
                 onClick={() => onOpenWrongBook({ scope: 'ever' })}
               >
                 {t('wrong.t046')}<ChevronRight className="size-3.5" />
@@ -203,7 +204,7 @@ export default function LearningDiagnosisSection({
             </div>
           )}
         </div>
-        <div className="overflow-hidden rounded-2xl bg-card px-4 py-1 dark:border dark:border-border">
+        <div className="surface overflow-hidden px-5 py-1">
           <div className="divide-y divide-border/70">
           {hardQuestions.length === 0 ? (
             <FieldDescription className="py-7 text-center">{t('records.t030')}</FieldDescription>
@@ -226,7 +227,7 @@ export default function LearningDiagnosisSection({
               const ansText = q.answerDisplay || (hasHardQuestionAnswer(q) ? answerOf(q) : '');
               return (
                 <div key={q.id || idx} className="py-3.5">
-                  <div className="text-sm font-medium leading-6">
+                  <div className="text-[15px] font-medium leading-7">
                     <Badge
                       variant="destructive"
                       className="me-1.5 inline-flex h-5 align-middle px-1.5 text-[11px] font-normal tabular-nums"
@@ -234,7 +235,7 @@ export default function LearningDiagnosisSection({
                     <MathText text={q.q || t('records.t032')} className="inline whitespace-pre-wrap align-middle" />
                     <button
                       type="button"
-                      className="ms-1.5 inline-flex h-6 items-center gap-1 rounded-full border border-border bg-secondary/60 px-2 align-middle text-[11px] font-medium text-foreground transition-colors hover:bg-secondary"
+                      className="tap-target ms-2 inline-flex h-7 items-center gap-1 rounded-full bg-primary-soft px-3 align-middle text-xs font-medium text-primary-soft-foreground transition-opacity hover:opacity-85"
                       onClick={() =>
                         onSelectAiPreset({
                           fromWrongBook: true,
@@ -246,7 +247,7 @@ export default function LearningDiagnosisSection({
                         })
                       }
                     >
-                      <Sparkles className="size-3 text-primary" />{t('records.t036')}</button>
+                      {t('records.t036')}</button>
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
                     {q.subject && <span>{q.subject}</span>}
@@ -261,7 +262,7 @@ export default function LearningDiagnosisSection({
                         {ansText && (
                           <MathText
                             text={t('records.t039') + ansText}
-                            className="font-medium text-emerald-700 dark:text-emerald-400"
+                            className="font-medium text-status-success"
                           />
                         )}
                         {q.tip ? (

@@ -1,7 +1,7 @@
 import { t } from '@/i18n';
 import { useQuery } from '@tanstack/react-query';
-import { ChevronRight, Smartphone, Tv } from 'lucide-react';
 import { api } from '@/api';
+import { ListRow } from '@/components/ui/list';
 
 const KNOWN_APP_NAMES: Record<string, string> = {
   'com.ktcp.video': '腾讯视频',
@@ -51,7 +51,7 @@ function resolveForegroundAppName(
   return pkg;
 }
 
-export default function TodayDeviceStatusRow({
+export default function DeviceStatusRow({
   sessionId,
   device,
 }: {
@@ -67,7 +67,6 @@ export default function TodayDeviceStatusRow({
     staleTime: 5 * 60_000,
   });
 
-  const DeviceIcon = device?.flavor === 'tv' ? Tv : Smartphone;
   const deviceServiceOff = monitor?.service === false;
   const fgAppName = resolveForegroundAppName(
     monitor?.foregroundPackage,
@@ -89,26 +88,23 @@ export default function TodayDeviceStatusRow({
             ? t('v4.todayDeviceStatusUsingApp', { p1: fgAppName })
             : t('v4.todayDeviceStatusOnline');
   const statusDot = deviceServiceOff
-    ? 'bg-amber-500'
+    ? 'bg-status-warning'
     : monitor?.screenOn === false
       ? 'bg-muted-foreground/50'
       : monitor?.gateVisible || monitor?.gate || monitor?.ownActivityForeground
         ? 'bg-primary'
-        : 'bg-emerald-500';
+        : 'bg-status-success';
 
   return (
-    <button
-      type="button"
+    <ListRow
       onClick={() => (location.hash = deviceServiceOff ? '/settings/keepalive' : '/settings/device')}
-      className="flex w-full items-center gap-3.5 px-4 py-3.5 text-left transition-colors active:bg-accent"
-    >
-      <DeviceIcon className="size-[18px] shrink-0 text-foreground/75" />
-      <span className="min-w-0 flex-1 text-[15px]">{t('v4.todayDeviceStatus')}</span>
-      <span className="inline-flex min-w-0 max-w-[58%] items-center gap-1.5 text-sm text-muted-foreground">
-        <span className={`size-2 shrink-0 rounded-full ${statusDot}`} />
-        <span className="truncate">{statusText}</span>
-      </span>
-      <ChevronRight className="size-4 shrink-0 text-muted-foreground/60" />
-    </button>
+      title={<span className="font-semibold">{device?.name || t('nav.t020')}</span>}
+      hint={
+        <span className="flex items-center gap-1.5">
+          <span className={`size-2 shrink-0 rounded-full ${statusDot}`} />
+          <span className="min-w-0 truncate">{statusText}</span>
+        </span>
+      }
+    />
   );
 }

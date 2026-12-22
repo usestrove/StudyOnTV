@@ -1,7 +1,6 @@
 import { t } from '@/i18n';
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Send } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/api';
 import { Badge } from '@/components/ui/badge';
@@ -10,8 +9,8 @@ import { Input } from '@/components/ui/input';
 import { SaveStatus } from '@/components/ui/save-status';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
-import { SettingsRow } from '@/components/settings/SettingsGroup';
 import { mutationSaveState } from '@/components/settings/save-state';
+import { ListRow } from '@/components/ui/list';
 
 const getChannelOptions = () => [
   ['auto', t('device.t024')],
@@ -132,7 +131,7 @@ export default function DeviceDailyReportSection({ sessionId, localOnly }: { ses
 
   return (
     <>
-      <SettingsRow
+      <ListRow
         title={t('device.t042')}
         hint={
           lastStatus?.lastAttemptAt ? (
@@ -144,9 +143,9 @@ export default function DeviceDailyReportSection({ sessionId, localOnly }: { ses
         }
       >
         <Switch aria-label={t('device.t046')} checked={enabled} onCheckedChange={checked => change(() => setEnabled(checked))} />
-      </SettingsRow>
+      </ListRow>
 
-      <SettingsRow title={t('device.t047')}>
+      <ListRow title={t('device.t047')}>
         <Select value={channel} onValueChange={value => change(() => setChannel(value))}>
           <SelectTrigger variant="inline" aria-label={t('device.t047')}>
             <SelectValue />
@@ -157,9 +156,9 @@ export default function DeviceDailyReportSection({ sessionId, localOnly }: { ses
             ))}
           </SelectContent>
         </Select>
-      </SettingsRow>
+      </ListRow>
 
-      <SettingsRow
+      <ListRow
         stacked
         title={t('device.t049')}
         hint={urlSet ? t('device.t050', { p1: data.urlHint, p2: detectedLabel ? `（${detectedLabel}）` : '' }) : undefined}
@@ -181,10 +180,10 @@ export default function DeviceDailyReportSection({ sessionId, localOnly }: { ses
             </Button>
           )}
         </div>
-      </SettingsRow>
+      </ListRow>
 
       {showDingTalkSecret && (
-        <SettingsRow stacked title={t('device.t053')} hint={secretSet ? t('device.t054') : t('device.t055')}>
+        <ListRow stacked title={t('device.t053')} hint={secretSet ? t('device.t054') : t('device.t055')}>
           <div className="flex w-full items-center gap-2 sm:w-80">
             <Input
               aria-label={t('device.t056')}
@@ -201,10 +200,10 @@ export default function DeviceDailyReportSection({ sessionId, localOnly }: { ses
               </Button>
             )}
           </div>
-        </SettingsRow>
+        </ListRow>
       )}
 
-      <SettingsRow title={t('device.t059')}>
+      <ListRow title={t('device.t059')}>
         <Input
           aria-label={t('device.t059')}
           type="time"
@@ -213,15 +212,14 @@ export default function DeviceDailyReportSection({ sessionId, localOnly }: { ses
           onChange={e => { if (e.target.value) change(() => setTimeValue(e.target.value), false); }}
           onBlur={() => saveOnBlur(dirty)}
         />
-      </SettingsRow>
+      </ListRow>
 
-      <SettingsRow title={t('device.t061')}>
+      <ListRow title={t('device.t061')}>
         <Switch aria-label={t('device.t063')} checked={skipIfIdle} onCheckedChange={checked => change(() => setSkipIfIdle(checked))} />
-      </SettingsRow>
+      </ListRow>
 
       <div className="flex justify-end py-3">
         <Button type="button" variant="outline" size="sm" disabled={test.isPending || !hasEffectiveUrl} onClick={() => test.mutate()}>
-          <Send />
           {test.isPending ? t('device.t040') : t('device.t041')}
         </Button>
       </div>

@@ -1,12 +1,12 @@
 import { t } from '@/i18n';
 import { useState } from 'react';
-import { Copy, RefreshCw, Settings } from 'lucide-react';
+import { LoaderCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import { copyText } from '@/lib/clipboard';
 import { Button } from '@/components/ui/button';
-import { SettingsFold, SettingsRow } from '@/components/settings/SettingsGroup';
 import { debugText, keepAliveChecks, keepAliveSummary } from '@/keepalive';
 import DeviceCheckRow, { openSystemSettings } from './DeviceCheckRow';
+import { ListRow, ListFold } from '@/components/ui/list';
 
 function selfCheckText(device: any) {
   const lines = [
@@ -44,7 +44,7 @@ export default function DeviceHealthFold({
 }) {
   const [showAll, setShowAll] = useState(false);
   if (!device) return null;
-  if (!device.keepalive) return <SettingsRow title={t('v4.deviceHealthTitle')} hint={t('keepalive.t024')} />;
+  if (!device.keepalive) return <ListRow title={t('v4.deviceHealthTitle')} hint={t('keepalive.t024')} />;
 
   const checks = keepAliveChecks(device);
   const problems = checks.filter(check => check.level === 'warn').length;
@@ -68,7 +68,7 @@ export default function DeviceHealthFold({
   };
 
   return (
-    <SettingsFold id="setting-keepalive" title={t('v4.deviceHealthTitle')} value={value} defaultOpen={level === 'warn'} padded={false}>
+    <ListFold id="setting-keepalive" title={t('v4.deviceHealthTitle')} value={value} defaultOpen={level === 'warn'} padded={false}>
       {listed.map(check => (
         <DeviceCheckRow key={check.id} check={check} device={device} />
       ))}
@@ -80,19 +80,17 @@ export default function DeviceHealthFold({
         </div>
       )}
       {!!device.monitor?.lastError && (
-        <SettingsRow title={t('device.t145')} hint={<span className="break-all font-mono">{device.monitor.lastError}</span>} />
+        <ListRow title={t('device.t145')} hint={<span className="break-all font-mono">{device.monitor.lastError}</span>} />
       )}
       <div className="flex flex-wrap items-center gap-2 py-3">
         <Button variant="outline" size="sm" onClick={onRefresh} disabled={refreshing}>
-          <RefreshCw className={refreshing ? 'animate-spin' : ''} />
+          {refreshing && <LoaderCircle className="animate-spin" />}
           {refreshing ? t('keepalive.t046') : t('keepalive.t047')}
         </Button>
         <Button variant="ghost" size="sm" onClick={copyReport}>
-          <Copy />
           {t('keepalive.t048')}
         </Button>
         <Button variant="ghost" size="sm" onClick={() => void openSystemSettings()}>
-          <Settings />
           {t('keepalive.t049')}
         </Button>
       </div>
@@ -102,6 +100,6 @@ export default function DeviceHealthFold({
         {device.keepalive.android || t('keepalive.t008')} {t('keepalive.t052')}
         {device.version}
       </p>
-    </SettingsFold>
+    </ListFold>
   );
 }

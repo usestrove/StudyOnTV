@@ -1,19 +1,18 @@
 import { t } from '@/i18n';
-import {useEffect,useRef,useState} from 'react';
-import {useMutation,useQueryClient} from '@tanstack/react-query';
-import {Upload} from 'lucide-react';
-import {toast} from 'sonner';
-import {Button} from '@/components/ui/button';
-import {Dialog,DialogContent,DialogFooter,DialogHeader,DialogTitle} from '@/components/ui/dialog';
-import {FieldDescription,FieldGroup} from '@/components/ui/field';
-import {Input} from '@/components/ui/input';
-import {Textarea} from '@/components/ui/textarea';
-import {Toolbar,ToolbarGroup} from '@/components/ui/toolbar';
-import {api} from '@/api';
-import {extractDocument,parseQuestionText} from '@/document-import';
-import {browserFileDropAvailable,singleFileDrop} from '@/file-drop';
-import {normalizeBank,parseBankJson} from '@/question-import';
-import {Field} from './shared';
+import { useEffect, useRef, useState } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { FieldDescription, FieldGroup } from '@/components/ui/field';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import { Toolbar, ToolbarGroup } from '@/components/ui/toolbar';
+import { api } from '@/api';
+import { extractDocument, parseQuestionText } from '@/document-import';
+import { browserFileDropAvailable, singleFileDrop } from '@/file-drop';
+import { normalizeBank, parseBankJson } from '@/question-import';
+import { Field } from './shared';
 import type {BankMeta} from './QuestionFilters';
 
 /** 导入题库：JSON / Word / PDF / 纯文本，导入成功后刷新题库页 */
@@ -121,12 +120,12 @@ export default function QuestionImportDialog({open,onOpenChange,meta,defaultBank
        <span className={parsedCount!==null?'font-medium text-primary':''}>{t('bank.t267')}</span>
       </div>
       <Toolbar className="flex-wrap gap-2">
-       <ToolbarGroup><Button type="button" variant="outline" size="sm" disabled={busy} onClick={()=>{if(file.current){file.current.value='';file.current.click();}}}><Upload/>{documentBusy?t('bank.t268'):t('bank.t269')}</Button><span className="max-w-64 truncate text-xs text-muted-foreground">{fileName||t('bank.t270')}</span></ToolbarGroup>
+       <ToolbarGroup><Button type="button" variant="outline" size="sm" disabled={busy} onClick={()=>{if(file.current){file.current.value='';file.current.click();}}}>{documentBusy?t('bank.t268'):t('bank.t269')}</Button><span className="max-w-64 truncate text-xs text-muted-foreground">{fileName||t('bank.t270')}</span></ToolbarGroup>
       </Toolbar>
       {canDrop&&<FieldDescription className="hidden can-hover:block">{t('bank.t271')}</FieldDescription>}
      </div>
      {parsedCount!==null&&isJson&&(
-      <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 text-xs leading-5 text-emerald-700 dark:text-emerald-400">{t('bank.t272')} <b>{parsedCount}</b> {t('bank.t273')}</div>
+      <div className="rounded-lg border border-status-success/30 bg-status-success/5 px-3 py-2 text-xs leading-5 text-status-success">{t('bank.t272')} <b>{parsedCount}</b> {t('bank.t273')}</div>
      )}
      <Field label={isJson?t('bank.t274'):t('bank.t275')}>
       <FieldDescription>

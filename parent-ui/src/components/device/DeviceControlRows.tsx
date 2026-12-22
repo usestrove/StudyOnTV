@@ -1,18 +1,17 @@
 import { t } from '@/i18n';
 import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Copy, ShieldCheck } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/api';
-import { getParentShell } from '@/DeviceMenu';
+import { getParentShell } from '@/parent-shell';
 import { Button } from '@/components/ui/button';
 import { InlineConfirmBar } from '@/components/ui/inline-confirm';
 import type { SaveState } from '@/components/ui/save-status';
 import { Switch } from '@/components/ui/switch';
-import { SettingsRow } from '@/components/settings/SettingsGroup';
 import { mutationSaveState } from '@/components/settings/save-state';
 import { debugStatus } from '@/keepalive';
 import { copyCommand } from './DeviceCheckRow';
+import { ListRow } from '@/components/ui/list';
 
 type PendingConfirm = 'hide-launcher' | 'enable-desktop' | 'disable-desktop' | null;
 
@@ -89,11 +88,11 @@ export default function DeviceControlRows({
   return (
     <>
       <div>
-        <SettingsRow title={t('device.t147')} open={guardOpen} onClick={() => setGuardOpen(value => !value)}>
+        <ListRow title={t('device.t147')} open={guardOpen} onClick={() => setGuardOpen(value => !value)}>
           <span className={`text-sm ${protectedNow ? 'text-status-success' : 'text-muted-foreground'}`}>
             {protectedNow ? t('keepalive.t031') : t('device.t151')}
           </span>
-        </SettingsRow>
+        </ListRow>
         {guardOpen && (
           <div className="space-y-3 pb-4">
             <p className="text-xs leading-5 text-muted-foreground">{guardDesc}</p>
@@ -116,18 +115,15 @@ export default function DeviceControlRows({
                   </Button>
                 ) : deviceData?.deviceOwner ? (
                   <Button disabled={enableGuard.isPending} onClick={() => enableGuard.mutate()}>
-                    <ShieldCheck />
                     {t('device.t150')}
                   </Button>
                 ) : (
                   <>
                     <Button variant="outline" onClick={() => copyCommand(adbCmd)}>
-                      <Copy />
                       {t('device.guardCopyCmd')}
                     </Button>
                     {hasAdbBridge && (
                       <Button onClick={() => { setGuardOpen(false); shell?.openAdbFix?.(); }}>
-                        <ShieldCheck />
                         {t('device.guardAdbEnableBtn')}
                       </Button>
                     )}
@@ -140,7 +136,7 @@ export default function DeviceControlRows({
       </div>
 
       <div>
-        <SettingsRow title={t('device.t152')}>
+        <ListRow title={t('device.t152')}>
           <Switch
             checked={!!deviceData?.launcherHidden}
             disabled={launcher.isPending || !deviceData}
@@ -151,7 +147,7 @@ export default function DeviceControlRows({
             }}
             aria-label={t('device.t152')}
           />
-        </SettingsRow>
+        </ListRow>
         {pendingConfirm === 'hide-launcher' && (
           <div className="pb-3">
             <InlineConfirmBar
@@ -167,7 +163,7 @@ export default function DeviceControlRows({
 
       {deviceData?.desktop?.supported === true && (
         <div>
-          <SettingsRow
+          <ListRow
             title={t('device.t154')}
             hint={
               deviceData.desktop.enabled && !deviceData.desktop.isDefault
@@ -186,7 +182,7 @@ export default function DeviceControlRows({
               onCheckedChange={enabled => setPendingConfirm(enabled ? 'enable-desktop' : 'disable-desktop')}
               aria-label={t('device.t154')}
             />
-          </SettingsRow>
+          </ListRow>
           {(pendingConfirm === 'enable-desktop' || pendingConfirm === 'disable-desktop') && (
             <div className="pb-3">
               <InlineConfirmBar
@@ -207,14 +203,14 @@ export default function DeviceControlRows({
       )}
 
       {deviceData?.flavor === 'tv' && deviceData?.keepalive && (
-        <SettingsRow title={t('keepalive.autoHealAdb')}>
+        <ListRow title={t('keepalive.autoHealAdb')}>
           <Switch
             checked={!!deviceData.keepalive.autoHealAdb}
             disabled={adbHeal.isPending}
             onCheckedChange={enabled => adbHeal.mutate(enabled)}
             aria-label={t('keepalive.autoHealAdb')}
           />
-        </SettingsRow>
+        </ListRow>
       )}
     </>
   );
