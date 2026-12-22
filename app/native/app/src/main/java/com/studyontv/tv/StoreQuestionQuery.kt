@@ -12,13 +12,21 @@ internal fun LocalStore.presentedImpl(id: String, child: String) {
     )
 }
 
-internal fun LocalStore.answeredImpl(id: String, correct: Boolean, child: String) {
+internal fun LocalStore.answeredImpl(id: String, correct: Boolean, child: String, wrongAnswer: String = "") {
     val flag = if (correct) 1 else 0
+    val cleanWrong = wrongAnswer.trim().take(200)
     writableDatabase.execSQL("INSERT OR IGNORE INTO question_stats(qid,child) VALUES(?,?)", arrayOf(id, child))
-    writableDatabase.execSQL(
-        "UPDATE question_stats SET answered=answered+1,correct=correct+?,last_correct=?,last_at=? WHERE qid=? AND child=?",
-        arrayOf<Any>(flag, flag, clockReading().millis, id, child)
-    )
+    if (!correct && cleanWrong.isNotEmpty()) {
+        writableDatabase.execSQL(
+            "UPDATE question_stats SET answered=answered+1,correct=correct+?,last_correct=?,last_at=?,last_wrong_answer=? WHERE qid=? AND child=?",
+            arrayOf<Any>(flag, flag, clockReading().millis, cleanWrong, id, child)
+        )
+    } else {
+        writableDatabase.execSQL(
+            "UPDATE question_stats SET answered=answered+1,correct=correct+?,last_correct=?,last_at=? WHERE qid=? AND child=?",
+            arrayOf<Any>(flag, flag, clockReading().millis, id, child)
+        )
+    }
 }
 
 internal fun LocalStore.idsInBankImpl(bank: String): List<String> {
@@ -275,7 +283,14 @@ internal fun LocalStore.readQuestions(sql: String, args: Array<String>): JSONArr
                 .put("stats", JSONObject().put("presented", c.getInt(c.getColumnIndexOrThrow("presented")))
                     .put("answered", c.getInt(c.getColumnIndexOrThrow("answered_count")))
                     .put("correct", c.getInt(c.getColumnIndexOrThrow("correct_count")))
-                    .put("lastCorrect", c.getInt(c.getColumnIndexOrThrow("last_correct")).let { if (it < 0) JSONObject.NULL else it == 1 }))
+                    .put("lastCorrect", c.getInt(c.getColumnIndexOrThrow("last_correct")).let { if (it < 0) JSONObject.NULL else it == 1 })
+                    .apply {
+                        val lwIdx = c.getColumnIndex("last_wrong_answer")
+                        if (lwIdx >= 0) {
+                            val lw = c.getString(lwIdx).orEmpty()
+                            if (lw.isNotEmpty()) put("lastWrongAnswer", lw)
+                        }
+                    })
             if (!item.has("type")) item.put("type", (c.getString(c.getColumnIndexOrThrow("type")) ?: "").ifBlank { "single" })
             out.put(item)
         }
@@ -294,13 +309,20 @@ internal fun LocalStore.questionPageImpl(
     difficulty: Int?,
     answerStatus: QuestionAnswerStatus,
     enabledOnly: Boolean,
+    pausedOnly: Boolean = false,
     sortBy: String,
     limit: Int,
     offset: Int,
     inlineMedia: Boolean,
     child: String
 ): JSONObject {
-    val where = StringBuilder(if (enabledOnly) "questions.enabled=1" else "1=1")
+    val where = StringBuilder(
+        when {
+            pausedOnly -> "questions.enabled=0"
+            enabledOnly -> "questions.enabled=1"
+            else -> "1=1"
+        }
+    )
     val args = mutableListOf<String>()
     if (!subject.isNullOrEmpty()) { where.append(" AND questions.subject=?"); args.add(subject) }
     if (!level.isNullOrEmpty()) { where.append(" AND questions.level=?"); args.add(level) }
@@ -334,7 +356,8 @@ internal fun LocalStore.questionPageImpl(
     val start = offset.coerceAtLeast(0)
     val rawItems = readQuestions(
         "SELECT questions.*,COALESCE(stats.presented,0) AS presented,COALESCE(stats.answered,0) AS answered_count," +
-            "COALESCE(stats.correct,0) AS correct_count,COALESCE(stats.last_correct,-1) AS last_correct " +
+            "COALESCE(stats.correct,0) AS correct_count,COALESCE(stats.last_correct,-1) AS last_correct," +
+            "COALESCE(stats.last_wrong_answer,'') AS last_wrong_answer " +
             "FROM $source WHERE $where ORDER BY $order LIMIT $page OFFSET $start",
         queryArgs
     )

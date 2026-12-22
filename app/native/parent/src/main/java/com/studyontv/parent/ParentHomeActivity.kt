@@ -1,7 +1,6 @@
 package com.studyontv.parent
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
@@ -23,7 +22,17 @@ class ParentHomeActivity : Activity() {
     private var devices: List<DeviceStore.SavedDevice> = emptyList()
     private var onlineIds: Set<String> = emptySet()
     private var pendingRefreshDevice: DeviceStore.SavedDevice? = null
+    private var lastUpdateInfo: ParentUpdater.UpdateInfo? = null
     private var usingCustomRuntimeRoot = false
+    private val onSelfApkReady: (String) -> Unit = {
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed && !usingCustomRuntimeRoot) {
+                lastUpdateInfo?.let { info ->
+                    if (!ParentUpdater.isDismissed(this, info.version)) showUpdateBanner(info)
+                }
+            }
+        }
+    }
     private val onRuntimeChanged: () -> Unit = {
         runOnUiThread {
             if (!isFinishing && !isDestroyed) {
@@ -40,15 +49,18 @@ class ParentHomeActivity : Activity() {
         super.onCreate(savedInstanceState)
         ParentDiag.init(this)
         ParentRuntimeManager.init(this)
+        ParentApkPreloader.cleanupObsoleteSelfApk(this)
         val palette = ParentUi.palette(this)
         ParentUi.applySystemBars(this, palette)
         devices = DeviceStore.load(this)
         ParentRuntimeManager.addChangedListener(onRuntimeChanged)
+        ParentApkPreloader.addSelfReadyListener(onSelfApkReady)
         val customRoot = ParentRuntimeManager.withFallback { it.replaceHomeContentView(this, ParentHostBridgeImpl(this)) }
         if (customRoot != null) {
             usingCustomRuntimeRoot = true
             setContentView(customRoot)
             ParentRuntimeManager.startCheck(this)
+            ParentApkPreloader.preDownloadTargetApksIfNeeded(this)
             return
         }
         views = ParentHomeViews(
@@ -124,26 +136,31 @@ class ParentHomeActivity : Activity() {
 
     override fun onDestroy() {
         ParentRuntimeManager.removeChangedListener(onRuntimeChanged)
+        ParentApkPreloader.removeSelfReadyListener(onSelfApkReady)
         io.shutdownNow()
         super.onDestroy()
     }
 
     private fun showLanguageDialog() {
         val codes = listOf(ParentLocale.SYSTEM) + ParentLocale.OPTIONS.map { it.code }
-        val labels = (listOf(getString(R.string.lang_follow_system)) + ParentLocale.OPTIONS.map { it.nativeLabel }).toTypedArray()
+        val labels = listOf(getString(R.string.lang_follow_system)) + ParentLocale.OPTIONS.map { it.nativeLabel }
         val currentIdx = codes.indexOf(ParentLocale.getSetting(this)).coerceAtLeast(0)
-        AlertDialog.Builder(this)
-            .setTitle(getString(R.string.lang_dialog_title))
-            .setSingleChoiceItems(labels, currentIdx) { dialog, which ->
-                val chosen = codes.getOrElse(which) { ParentLocale.SYSTEM }
-                dialog.dismiss()
+        val items = codes.indices.map { i ->
+            Triple(labels[i], "") {
+                val chosen = codes[i]
                 if (chosen != ParentLocale.getSetting(this)) {
                     ParentLocale.setSetting(this, chosen)
                     recreate()
                 }
             }
-            .setNegativeButton(getString(R.string.common_cancel), null)
-            .show()
+        }
+        ParentUi.showBottomSheet(
+            activity = this,
+            p = ParentUi.palette(this),
+            title = getString(R.string.lang_dialog_title),
+            items = items,
+            selectedIndex = currentIdx
+        )
     }
 
     private fun updateNetworkSubtitle() {
@@ -153,8 +170,10 @@ class ParentHomeActivity : Activity() {
 
     private fun checkAppUpdate() {
         ParentUpdater.check(this, forceRefresh = false) { info, _ ->
+            ParentApkPreloader.preDownloadTargetApksIfNeeded(this)
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
+                lastUpdateInfo = info
                 refreshHomeViews()
                 if (info != null && !ParentUpdater.isDismissed(this, info.version)) {
                     showUpdateBanner(info)
@@ -204,14 +223,14 @@ class ParentHomeActivity : Activity() {
                         }
                     )
                     updateNetworkSubtitle()
-                    views.renderDevices(devices, onlineIds, isScanning = false, latestDeviceVersion = ParentUpdater.knownLatestDeviceVersion(this), force = true)
+                    refreshHomeViews(force = true)
                     views.setRefreshing(false)
                 }
             } catch (e: Exception) {
                 ParentDiag.warn("LanScan", "scan failed: ${e.javaClass.simpleName} ${e.message}")
                 runOnUiThread {
                     views.setScanStatus("")
-                    views.renderDevices(devices, onlineIds, isScanning = false, latestDeviceVersion = ParentUpdater.knownLatestDeviceVersion(this), force = true)
+                    refreshHomeViews(force = true)
                     views.setRefreshing(false)
                 }
             } finally {

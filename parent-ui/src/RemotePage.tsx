@@ -15,6 +15,7 @@ import RemoteActionDialog, { type CustomRemoteAction } from './components/remote
 import ReminderDialog from './components/remote/ReminderDialog';
 import HomeActionNotices from './components/remote/HomeActionNotices';
 import RemoteSummaryCard from './components/remote/RemoteSummaryCard';
+import TodayDeviceStatusRow from './components/remote/TodayDeviceStatusRow';
 import { defaults } from './schema';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -60,6 +61,13 @@ export default function RemotePage({
     queryFn: () => api('/api/reviews'),
     refetchInterval: 15000,
   });
+  const liveDeviceQuery = useQuery({
+    queryKey: ['device', sessionId],
+    queryFn: () => api('/api/device'),
+    initialData: device,
+    refetchInterval: 5000,
+  });
+  const liveDevice = liveDeviceQuery.data ?? device;
   const pendingCount = reviews.data?.items?.length || 0;
   const history = useQuery({
     queryKey: ['history', sessionId],
@@ -199,7 +207,7 @@ export default function RemotePage({
       <HomeActionNotices
         supervisionEnabled={supervisionEnabled}
         questionCount={state?.questions}
-        device={device}
+        device={liveDevice}
         update={update}
         localOnly={localOnly}
       />
@@ -235,6 +243,8 @@ export default function RemotePage({
       />
 
       <section className="overflow-hidden rounded-2xl bg-card dark:border dark:border-border">
+        <TodayDeviceStatusRow sessionId={sessionId} device={liveDevice} />
+        <div className="ms-12 h-px bg-border/80" />
         <button
           type="button"
           onClick={() => (location.hash = '/rules')}

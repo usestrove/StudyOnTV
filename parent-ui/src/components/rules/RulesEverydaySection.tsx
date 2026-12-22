@@ -1,7 +1,7 @@
 import { t } from '@/i18n';
 import type { ReactNode } from 'react';
 import { Controller, type UseFormReturn } from 'react-hook-form';
-import { Field, FieldContent, FieldDescription, FieldGroup, FieldSet, FieldTitle } from '@/components/ui/field';
+import { Field, FieldContent, FieldGroup, FieldSet, FieldTitle } from '@/components/ui/field';
 import type { Rules } from '@/schema';
 import WatchWhitelistField from '@/WatchWhitelistField';
 import QuestionTypeMixBar from './QuestionTypeMixBar';
@@ -9,16 +9,12 @@ import { Choice, FIELD_GROUP_CLASS, Panel } from './RulePrimitives';
 
 export function RulesEverydayCard({
   c,
-  studyOnly,
-  roundLabel,
   typeCounts,
   change,
   toggle,
   number,
 }: {
   c: Rules;
-  studyOnly: boolean;
-  roundLabel: string;
   typeCounts?: Record<string, number>;
   change: (key: any, value: any) => void;
   toggle: (key: any) => ReactNode;
@@ -28,15 +24,6 @@ export function RulesEverydayCard({
     <Panel title={t('v4.rulesEverydaySection')}>
       <FieldSet className="gap-0">
         <FieldGroup className={FIELD_GROUP_CLASS}>
-          {studyOnly && (
-            <Field orientation="horizontal" className="items-center justify-between py-3.5">
-              <FieldContent>
-                <FieldTitle>{roundLabel}</FieldTitle>
-              </FieldContent>
-              {number('questionsPerRound', 1, 100)}
-            </Field>
-          )}
-
           <QuestionTypeMixBar
             enabled={!!c.typeMixEnabled}
             questionsPerRound={Number(c.questionsPerRound) || 5}
@@ -75,15 +62,9 @@ export function RulesEverydayCard({
             {toggle('soundEffects')}
           </Field>
 
-          <Field orientation="horizontal" className="items-center justify-between py-3.5">
+          <Field id="setting-auto-read" orientation="horizontal" className="scroll-mt-20 items-center justify-between py-3.5">
             <FieldContent>
               <FieldTitle>{t('speech.autoReadModeLabel')}</FieldTitle>
-              <FieldDescription className="text-xs leading-5">
-                {t('speech.autoReadRuleHint')}
-                <a className="mx-1 underline underline-offset-4" href="#/settings/audio-display">
-                  {t('v4.settingsAudioDisplay')}
-                </a>
-              </FieldDescription>
             </FieldContent>
             <Choice
               label={t('speech.autoReadModeLabel')}

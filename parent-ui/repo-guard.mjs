@@ -111,7 +111,6 @@ function checkNameAndLines(rel, source, maxLines) {
 // 1, 2, 5, 6. 检查 parent-ui/src 的 TS/TSX
 const HEX_ALLOWLIST = new Set([
   'parent-ui/src/components/bank/question-image.ts', // Canvas 导出 JPEG 填充白底
-  'parent-ui/src/FeedbackPanel.tsx',                 // 电视端深/浅主题预览小样色卡
   'parent-ui/src/main.tsx',                          // 浏览器 <meta name="theme-color">
 ]);
 const HEX_STRING_RE = /['"`][^'"`\n]*#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b[^'"`\n]*['"`]/;
@@ -153,11 +152,15 @@ for (const file of webJsFiles) {
   }
 }
 
-// 4. 校验 :parent 家长端零敏感权限红线
+// 4. 校验 :parent 家长端清单权限红线（仅 INTERNET、ACCESS_NETWORK_STATE 与自身更新用 REQUEST_INSTALL_PACKAGES）
 const parentManifest = join(repoRoot, 'app/native/parent/src/main/AndroidManifest.xml');
 if (existsSync(parentManifest)) {
   const xml = readFileSync(parentManifest, 'utf8');
-  const allowed = new Set(['android.permission.INTERNET', 'android.permission.ACCESS_NETWORK_STATE']);
+  const allowed = new Set([
+    'android.permission.INTERNET',
+    'android.permission.ACCESS_NETWORK_STATE',
+    'android.permission.REQUEST_INSTALL_PACKAGES',
+  ]);
   for (const m of xml.matchAll(/<uses-permission\b[^>]*android:name="([^"]+)"/g)) {
     const perm = m[1];
     if (!allowed.has(perm)) {

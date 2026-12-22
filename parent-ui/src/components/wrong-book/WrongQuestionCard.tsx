@@ -21,7 +21,8 @@ export interface WrongQuestionItem {
   correct: number;
   wrongCount: number;
   lastAt?: number;
-  lastCorrect?: number;
+  lastCorrect?: boolean | number;
+  lastWrongAnswer?: string;
 }
 
 function formatLastAt(ts?: number): string {
@@ -82,6 +83,11 @@ export default function WrongQuestionCard({
           <div className="min-w-0 flex-1 space-y-2.5">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs text-muted-foreground">{metaText}</span>
+              {(item.lastCorrect === true || item.lastCorrect === 1) && (
+                <Badge variant="secondary" className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 text-[11px] font-normal">
+                  {t('wrong.t037')}
+                </Badge>
+              )}
               {inQueue && (
                 <Badge className="bg-primary/15 text-primary hover:bg-primary/20 text-[11px]">
                   <Sparkles className="me-1 size-3" />{t('wrong.t002')}</Badge>
@@ -147,6 +153,15 @@ export default function WrongQuestionCard({
                         </div>
                       ))}
                     </div>
+                  </div>
+                )}
+                {item.lastWrongAnswer && (
+                  <div className="space-y-1">
+                    <div className="font-medium text-rose-600 dark:text-rose-400">{t('wrong.t047')}</div>
+                    <MathText
+                      text={item.lastWrongAnswer}
+                      className="leading-relaxed text-foreground break-words"
+                    />
                   </div>
                 )}
                 <div className="space-y-1">

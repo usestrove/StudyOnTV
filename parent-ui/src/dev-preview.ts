@@ -13,12 +13,13 @@ let questions:any[]=math.items.slice(0,12).map((q,i)=>({...q,id:'preview-'+i,typ
 let device:any={name:'客厅电视 · 开发预览',flavor:'tv',version:'0.6.10',runtimeVersion:'1.0.0',runtimeCode:1,runtimeSource:'builtin',ip:'127.0.0.1',port:5173,
  crashUpload:{consent:false,endpoint:'',builtInEndpoint:'',hasToken:false,builtInToken:false,pending:false},
  desktop:{supported:true,enabled:false,isDefault:false,homePackage:'com.android.tv.settings',homeLabel:'系统桌面'},
- monitor:{service:true,overlay:true,usage:true,accessibility:true,accessibilityEnabled:true,notificationListener:true,notificationListenerConnected:true,gate:false,lastTickSeconds:1,lastError:''},
+ monitor:{service:true,overlay:true,usage:true,accessibility:true,accessibilityEnabled:true,notificationListener:true,notificationListenerConnected:true,gate:false,screenOn:true,foregroundPackage:'com.example.video',lastTickSeconds:1,lastError:''},
  autostart:{known:true,ok:true,pending:false,via:'boot',startedAfterSeconds:12,bootBroadcast:true,uptimeMinutes:320,accessibility:true},
  keepalive:{ignoringBattery:true,notifications:true,usbDebugging:false,developerOptions:false,sdk:34,manufacturer:'Xiaomi',brand:'Xiaomi',model:'Mi TV 6',android:'12',
   brandTip:'小米电视：设置 → 应用 → 应用管理 → 题了个题 → 自启动，开启；省电策略设为「无限制」'}};
 let grading:any={mode:'manual',passScore:60,provider:'deepseek',endpoint:'https://api.deepseek.com/v1',model:'deepseek-flash',vision:false,temperature:0,hasKey:false,providers:builtinProviders};
 let integration:any={enabled:false,read:true,control:false,hasToken:false};
+let remoteRelay:any={localOnly:false,enabled:false,relayUrl:'ws://101.37.170.1:8443/ws',defaultRelayUrl:'ws://101.37.170.1:8443/ws',pairCode:'',status:'disabled',connectedAt:0,lastError:'',onlineParents:0};
 let dailyReport:any={enabled:false,channel:'auto',detectedChannel:'',hasUrl:false,urlHint:'',hasSecret:false,hour:21,minute:0,skipIfIdle:false,status:{}};
 let speech:any={mode:'system',autoRead:false,readLanguage:'',readScope:'question',azureKeySet:false,aliyunSecretSet:false};
 let children:any[]=[{id:'',name:'孩子1',createdAt:Date.now()-86400000,active:true},{id:'c2',name:'小红',createdAt:Date.now(),active:false}];
@@ -94,13 +95,16 @@ export async function previewApi(path:string,method:string,body:any){
  }
  if(route==='/api/wrong-questions'){
   const query=new URLSearchParams(path.split('?')[1]||'');
+  const scope=query.get('scope')==='ever'?'ever':'current';
+  const reqSubject=query.get('subject')||'';
   const kw=(query.get('q')||'').trim().toLowerCase();
-  const items=questions.filter(q=>q.enabled!==false&&q.stats?.lastCorrect===false
-   &&(!query.get('subject')||(q.subject||'')===query.get('subject'))
+  const items=questions.filter(q=>q.enabled!==false
+   &&(scope==='ever'?(q.stats?.lastCorrect===false||Number(q.stats?.answered||0)>Number(q.stats?.correct||0)):q.stats?.lastCorrect===false)
+   &&(!reqSubject||(reqSubject==='__uncategorized__'?(!q.subject||q.subject==='未分类'):(q.subject||'')===reqSubject))
    &&(!query.get('level')||(q.level||'')===query.get('level'))
    &&(!kw||(q.q+' '+(q.tip||'')+' '+(q.a||[]).join(' ')).toLowerCase().includes(kw)))
-   .map((q,idx)=>({id:q.id,q:q.q,type:q.type||'single',subject:q.subject,level:q.level,bank:q.bank||'默认题库',options:q.a,answer:Array.isArray(q.a)?String(q.a[q.k||0]??''):'',explain:q.tip||'',answered:Number(q.stats?.answered||1),correct:Number(q.stats?.correct||0),wrongCount:Math.max(1,Number(q.stats?.answered||1)-Number(q.stats?.correct||0)),lastAt:Date.now()-(idx+1)*3600000,lastCorrect:0}));
-  return structuredClone({items,total:items.length,extraPool:learning.extraPool,extraQueueIds});
+   .map((q,idx)=>({id:q.id,q:q.q,type:q.type||'single',subject:q.subject,level:q.level,bank:q.bank||'默认题库',options:q.a,answer:Array.isArray(q.a)?String(q.a[q.k||0]??''):'',explain:q.tip||'',answered:Number(q.stats?.answered||1),correct:Number(q.stats?.correct||0),wrongCount:Math.max(1,Number(q.stats?.answered||1)-Number(q.stats?.correct||0)),lastAt:Date.now()-(idx+1)*3600000,lastCorrect:q.stats?.lastCorrect===true,lastWrongAnswer:Array.isArray(q.a)&&q.a.length>1?`${String.fromCharCode(65+((Number(q.k||0)+1)%q.a.length))}. ${String(q.a[(Number(q.k||0)+1)%q.a.length]??'')}`:''}));
+  return structuredClone({items,total:items.length,extraPool:learning.extraPool,extraQueueIds,scope});
  }
  if(route==='/api/wrong-questions/extra-pool'&&method==='POST'){
   const ids:string[]=Array.isArray(body?.ids)?body.ids:[];
@@ -259,6 +263,7 @@ export async function previewApi(path:string,method:string,body:any){
  if(route==='/api/update'||route==='/api/update/check')return structuredClone(update);
  if(route==='/api/runtime'||route==='/api/runtime/check'||route==='/api/runtime/update'||route==='/api/runtime/rollback')return structuredClone(update.runtime);
  if(route==='/api/integration'){if(method==='PUT')integration={...integration,...body};return structuredClone(integration);}
+ if(route==='/api/remote-relay'){if(method==='PUT'){const en='enabled' in body?!!body.enabled:remoteRelay.enabled;const url=body?.relayUrl?String(body.relayUrl).trim():remoteRelay.relayUrl;const code=en?(body?.resetKey||!remoteRelay.pairCode?'sotv1:PREVIEW_REMOTE_KEY_'+Date.now().toString(36):remoteRelay.pairCode):'';remoteRelay={...remoteRelay,enabled:en,relayUrl:url,pairCode:code,status:en?'connected':'disabled',connectedAt:en?Date.now():0};}return structuredClone(remoteRelay);}
  if(route==='/api/daily-report'){
   if(method==='PUT'){
    const nextUrl=(body?.url||'').trim();

@@ -21,7 +21,7 @@ class LocalStore(
         } catch (_: Exception) { -1 }
     },
     private val readClock: () -> DeviceClock.Reading = DeviceClock::read
-) : SQLiteOpenHelper(context, databaseName, null, 12) {
+) : SQLiteOpenHelper(context, databaseName, null, 13) {
     internal fun clockReading(): DeviceClock.Reading = readClock()
     internal fun bootCount(): Int = readBootCount()
 
@@ -156,7 +156,8 @@ class LocalStore(
     fun adminToken(): String = get("admin_token").ifEmpty { UUID.randomUUID().toString().also { set("admin_token", it) } }
 
     fun presented(id: String, child: String = activeChild()) = presentedImpl(id, child)
-    fun answered(id: String, correct: Boolean, child: String = activeChild()) = answeredImpl(id, correct, child)
+    fun answered(id: String, correct: Boolean, child: String = activeChild(), wrongAnswer: String = "") =
+        answeredImpl(id, correct, child, wrongAnswer)
     fun idsInBank(bank: String): List<String> = idsInBankImpl(bank)
     fun deleteBank(bank: String): Int = deleteQuestions(idsInBank(bank))
     fun allStems(): List<String> = allStemsImpl()
@@ -241,8 +242,8 @@ class LocalStore(
 
     fun listWrongQuestions(
         subject: String? = null, level: String? = null, bank: String? = null,
-        q: String? = null, child: String = activeChild()
-    ): JSONObject = listWrongQuestionsImpl(subject, level, bank, q, child)
+        q: String? = null, child: String = activeChild(), scope: String = "current"
+    ): JSONObject = listWrongQuestionsImpl(subject, level, bank, q, child, scope)
 
     fun markWrongMastered(ids: List<String> = emptyList(), all: Boolean = false, child: String = activeChild()): Int =
         markWrongMasteredImpl(ids, all, child)
@@ -259,11 +260,11 @@ class LocalStore(
     fun questionPage(
         subject: String? = null, level: String? = null, bank: String? = null, search: String? = null,
         type: String? = null, difficulty: Int? = null, answerStatus: QuestionAnswerStatus = QuestionAnswerStatus.ALL,
-        enabledOnly: Boolean = true,
+        enabledOnly: Boolean = true, pausedOnly: Boolean = false,
         sortBy: String = "newest", limit: Int = 50, offset: Int = 0, inlineMedia: Boolean = false,
         child: String = activeChild()
     ): JSONObject = questionPageImpl(
-        subject, level, bank, search, type, difficulty, answerStatus, enabledOnly, sortBy, limit, offset, inlineMedia, child
+        subject, level, bank, search, type, difficulty, answerStatus, enabledOnly, pausedOnly, sortBy, limit, offset, inlineMedia, child
     )
 
     fun questionMeta(child: String = activeChild()): JSONObject = questionMetaImpl(child)

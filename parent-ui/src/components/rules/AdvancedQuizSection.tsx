@@ -1,8 +1,6 @@
 import { t } from '@/i18n';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Controller, type UseFormReturn } from 'react-hook-form';
-import { ChevronDown } from 'lucide-react';
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Field, FieldContent, FieldDescription, FieldGroup, FieldSet, FieldTitle } from '@/components/ui/field';
 import { Textarea } from '@/components/ui/textarea';
 import type { Rules } from '@/schema';
@@ -144,16 +142,7 @@ export function AdvancedQuizSection({ id, form, c, change, toggle, number }: Sec
   );
 }
 
-export function AdvancedRareSection({
-  id,
-  open,
-  onOpenChange,
-  form,
-  c,
-  change,
-  toggle,
-  number,
-}: SectionProps & { open: boolean; onOpenChange: (open: boolean) => void }) {
+export function AdvancedRareSection({ id, form, c, change, toggle, number }: SectionProps) {
   const [videoText, setVideoText] = useState(() => (c.educationalVideos || []).join('\n'));
   const [videoFocused, setVideoFocused] = useState(false);
   const videosKey = (c.educationalVideos || []).join('\n');
@@ -162,21 +151,7 @@ export function AdvancedRareSection({
   }, [videosKey, videoFocused]);
 
   return (
-    <section
-      id={id}
-      className="scroll-mt-20 overflow-hidden rounded-2xl bg-card dark:border dark:border-border"
-    >
-      <Collapsible open={open} onOpenChange={onOpenChange}>
-        <CollapsibleTrigger
-          type="button"
-          className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left text-sm font-medium text-foreground transition-colors hover:bg-accent/40 sm:px-5"
-        >
-          <span>{t('v4.advancedRare')}</span>
-          <ChevronDown
-            className={`size-4 shrink-0 text-muted-foreground transition-transform ${open ? 'rotate-180' : ''}`}
-          />
-        </CollapsibleTrigger>
-        <CollapsibleContent className="border-t border-border/60 px-4 py-1 sm:px-5">
+    <Panel id={id} title={t('v4.advancedRare')}>
           <FieldSet className="gap-0">
             <FieldGroup className={FIELD_GROUP_CLASS}>
               <Field orientation="horizontal" className="items-center justify-between py-3.5">
@@ -208,6 +183,26 @@ export function AdvancedRareSection({
                       <FieldTitle>{t('rules.t099')}</FieldTitle>
                     </FieldContent>
                     {number('videoMinutes', 1, 30)}
+                  </Field>
+                  <Field orientation="horizontal" className="items-center justify-between py-3.5">
+                    <FieldContent>
+                      <FieldTitle>{t('rules.t138')}</FieldTitle>
+                    </FieldContent>
+                    <Controller
+                      name="videoPlayOrder"
+                      control={form.control}
+                      render={({ field }) => (
+                        <Choice
+                          label={t('rules.t138')}
+                          value={field.value}
+                          onChange={field.onChange}
+                          options={[
+                            ['sequence', t('rules.t139')],
+                            ['random', t('rules.t140')],
+                          ]}
+                        />
+                      )}
+                    />
                   </Field>
                   <Field className="py-3.5">
                     <FieldContent>
@@ -241,8 +236,6 @@ export function AdvancedRareSection({
               </Field>
             </FieldGroup>
           </FieldSet>
-        </CollapsibleContent>
-      </Collapsible>
-    </section>
+    </Panel>
   );
 }

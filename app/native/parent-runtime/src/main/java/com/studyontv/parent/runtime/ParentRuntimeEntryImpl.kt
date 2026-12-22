@@ -1,5 +1,7 @@
 package com.studyontv.parent.runtime
 
+import android.app.Activity
+import android.view.View
 import com.studyontv.parent.host.ParentBrandGuideData
 import com.studyontv.parent.host.ParentDeviceUpgradeHint
 import com.studyontv.parent.host.ParentHostBridge
@@ -26,6 +28,8 @@ class ParentRuntimeEntryImpl : ParentRuntimeModule {
 
     override fun onStop() {
         bridge = null
+        LanDeviceUpgrader.resetTransientState()
+        ParentHomeRuntimeView.resetState()
     }
 
     override fun describe(env: ParentHostEnv): String =
@@ -204,11 +208,24 @@ class ParentRuntimeEntryImpl : ParentRuntimeModule {
         isOnline: Boolean,
         localOnly: Boolean
     ): ParentDeviceUpgradeHint {
-        val cleanDev = deviceVersion.trim().removePrefix("v").removePrefix("V")
-        val cleanLatest = latestDeviceVersion.trim().removePrefix("v").removePrefix("V")
+        val cleanDev = LanDeviceUpgrader.cleanVersion(deviceVersion)
+        val cleanLatest = LanDeviceUpgrader.cleanVersion(latestDeviceVersion)
         val suggest = !localOnly && isOnline && cleanDev.isNotEmpty() && cleanLatest.isNotEmpty() && isNewer(cleanLatest, cleanDev)
-        return ParentDeviceUpgradeHint(latestVersion = cleanLatest, shouldSuggestUpgrade = suggest)
+        // 已由首页顶部局域网优先升级卡接管的在线设备，隐藏旧宿主行内纯 ADB 按钮避免重复入口
+        val handledByCard = suggest && bridge?.let {
+            LanDeviceUpgrader.isHandledByHomeCard(it, cleanDev, cleanLatest, isOnline, localOnly)
+        } == true
+        return ParentDeviceUpgradeHint(latestVersion = cleanLatest, shouldSuggestUpgrade = suggest && !handledByCard)
     }
+
+    override fun createHomeOverlayView(activity: Activity, bridge: ParentHostBridge, stateJson: String): View? {
+        // 旧宿主运行在内置首页时收到热更，触发一次 recreate 立即切入新版定制首页，无需重启 App
+        ParentHomeRuntimeView.requestUpgradeToCustomHomeOnce(activity)
+        return null
+    }
+
+    override fun replaceHomeContentView(activity: Activity, bridge: ParentHostBridge): View =
+        ParentHomeRuntimeView.build(activity, bridge, runtimeVersion, apkManifestUrls())
 
     override fun shouldTriggerSilentDeviceUpdateCheck(
         deviceVersion: String,
@@ -216,9 +233,9 @@ class ParentRuntimeEntryImpl : ParentRuntimeModule {
         localOnly: Boolean
     ): Boolean {
         if (localOnly) return false
-        val cleanDev = deviceVersion.trim().removePrefix("v").removePrefix("V")
+        val cleanDev = LanDeviceUpgrader.cleanVersion(deviceVersion)
         if (cleanDev.isEmpty()) return false
-        val cleanLatest = latestDeviceVersion.trim().removePrefix("v").removePrefix("V")
+        val cleanLatest = LanDeviceUpgrader.cleanVersion(latestDeviceVersion)
         return cleanLatest.isEmpty() || isNewer(cleanLatest, cleanDev)
     }
 
@@ -239,21 +256,51 @@ class ParentRuntimeEntryImpl : ParentRuntimeModule {
                 .put("hostApi", hostApiVersion())
                 .toString()
         }
+        val b = bridge ?: return null
+        if (action == "saveRemotePair") {
+            if (b.env.localOnly) return """{"ok":false,"error":"local_only"}"""
+            val payload = try { JSONObject(payloadJson.ifBlank { "{}" }) } catch (_: Exception) { return """{"ok":false}""" }
+            val devObj = try { JSONObject(deviceJson.ifBlank { "{}" }) } catch (_: Exception) { JSONObject() }
+            val parsed = ParentRemoteCrypto.parsePairCode(payload.optString("pairCode"))
+                ?: return """{"ok":false,"error":"invalid_pair_code"}"""
+            val keys = ParentRemoteCrypto.deriveKeys(parsed.rawKey)
+            val id = devObj.optString("id").trim().ifEmpty {
+                payload.optString("deviceId").trim().ifEmpty { "remote:${keys.roomId.take(12)}" }
+            }
+            val name = devObj.optString("name").trim().ifEmpty {
+                payload.optString("name").trim().ifEmpty { "远程设备" }
+            }
+            val version = LanDeviceUpgrader.cleanVersion(
+                devObj.optString("version").ifBlank { payload.optString("version") }
+            )
+            val isTv = if (devObj.has("isTv")) devObj.optBoolean("isTv", true) else payload.optBoolean("isTv", true)
+            val questions = devObj.optInt("questions", payload.optInt("questions", 0)).coerceAtLeast(0)
+            ParentRemoteTunnel.saveOrUpdate(
+                b,
+                ParentRemoteTunnel.RemoteDevice(
+                    id = id,
+                    name = name,
+                    pairCode = parsed.normalizedCode,
+                    relayUrl = parsed.relayUrl,
+                    roomId = keys.roomId,
+                    version = version,
+                    isTv = isTv,
+                    questions = questions,
+                    lastSeenAt = System.currentTimeMillis()
+                )
+            )
+            return """{"ok":true}"""
+        }
+        if (action == "removeRemotePair") {
+            val payload = try { JSONObject(payloadJson.ifBlank { "{}" }) } catch (_: Exception) { JSONObject() }
+            val devObj = try { JSONObject(deviceJson.ifBlank { "{}" }) } catch (_: Exception) { JSONObject() }
+            val id = devObj.optString("id").trim().ifEmpty { payload.optString("deviceId").trim() }
+            if (id.isNotEmpty()) ParentRemoteTunnel.removeByRoomOrId(b, id)
+            return """{"ok":true}"""
+        }
         return null
     }
 
-    internal fun isNewer(latest: String, current: String): Boolean {
-        val remoteCore = latest.substringBefore('+').substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
-        val localCore = current.substringBefore('+').substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
-        for (i in 0 until maxOf(remoteCore.size, localCore.size)) {
-            val x = remoteCore.getOrElse(i) { 0 }
-            val y = localCore.getOrElse(i) { 0 }
-            if (x != y) return x > y
-        }
-        val remotePre = latest.substringBefore('+').substringAfter('-', "")
-        val localPre = current.substringBefore('+').substringAfter('-', "")
-        if (remotePre.isEmpty() && localPre.isNotEmpty()) return true
-        if (remotePre.isNotEmpty() && localPre.isEmpty()) return false
-        return false
-    }
+    internal fun isNewer(latest: String, current: String): Boolean =
+        LanDeviceUpgrader.isNewerVersion(latest, current)
 }
