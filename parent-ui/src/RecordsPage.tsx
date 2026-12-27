@@ -1,6 +1,6 @@
 import { lazy, Suspense, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api } from './api';
+import { api, pollInterval } from './api';
 import type { WrongScope } from './lib/wrong-export';
 import type { AiGeneratePreset } from './components/bank/AiGenerateDialog';
 import CoverageCard from './components/records/CoverageCard';
@@ -29,17 +29,17 @@ export default function RecordsPage({
   const analytics = useQuery({
     queryKey: ['analytics', sessionId],
     queryFn: () => api('/api/analytics?days=14'),
-    refetchInterval: 20000,
+    refetchInterval: pollInterval(20000, 60000),
   });
   const history = useQuery({
     queryKey: ['history', sessionId],
     queryFn: () => api('/api/history?days=7'),
-    refetchInterval: 15000,
+    refetchInterval: pollInterval(15000, 60000),
   });
   const events = useQuery({
     queryKey: ['events', sessionId],
     queryFn: () => api('/api/events?limit=100'),
-    refetchInterval: 10000,
+    refetchInterval: pollInterval(10000, 45000),
   });
 
   const days: HistoryDay[] = history.data?.items || [];

@@ -19,12 +19,12 @@ internal object ParentRuntimeManager {
     private const val PREFS = "sotv_parent_runtime"
     private const val KEY_BOOT_PENDING = "boot_pending_code"
     private const val KEY_BOOT_FAILS = "boot_fail_count"
+    private const val KEY_VERIFIED_CODE = "verified_code"
     private const val KEY_BLACKLIST = "blacklist"
     private const val KEY_PGYER_KEY = "pgyer_app_key"
     private const val KEY_CHECKED_AT = "checked_at"
     private const val CHECK_CACHE_MS = 30L * 60L * 1000L
-    private const val BOOT_HEALTHY_MS = 3_000L
-    private const val MAX_BOOT_FAILS = 2
+    private const val MAX_BOOT_FAILS = 3
 
     private const val MANIFEST_RAW = "https://raw.githubusercontent.com/chadyi/StudyOnTV/main/parent-runtime.json"
     private const val MANIFEST_JSDELIVR = "https://cdn.jsdelivr.net/gh/chadyi/StudyOnTV@main/parent-runtime.json"
@@ -144,7 +144,7 @@ internal object ParentRuntimeManager {
         )
         val clazz = loader.loadClass(ParentHostContract.ENTRY_CLASS)
         val loaded = clazz.getDeclaredConstructor().newInstance() as ParentRuntimeModule
-        require(loaded.hostApiVersion() == ParentHostContract.HOST_API_VERSION && loaded.runtimeCode == expectedCode) {
+        require(loaded.hostApiVersion() in 1..ParentHostContract.HOST_API_VERSION && loaded.runtimeCode == expectedCode) {
             "parent runtime mismatch hostApi=${loaded.hostApiVersion()} code=${loaded.runtimeCode}"
         }
         return loaded
@@ -152,18 +152,27 @@ internal object ParentRuntimeManager {
 
     private fun activateModule(appCtx: Context, next: ParentRuntimeModule): Boolean {
         val prev = activeModule
-        if (prev !== next) try { prev.onStop() } catch (_: Throwable) { }
+        if (prev !== next) {
+            try { prev.onStop() } catch (_: Throwable) { }
+            try { prev.onKernelDetach() } catch (_: Throwable) { }
+        }
         activeModule = next
+        val kernel = ParentOsKernelImpl(appCtx)
         return try {
-            next.onStart(ParentHostBridgeImpl(appCtx))
+            next.onKernelAttach(kernel)
+            next.onStart(kernel.bridge)
             true
         } catch (t: Throwable) {
             ParentDiag.error("ParentRuntime", "onStart failed code=${next.runtimeCode}, reverting", t)
             if (next !== builtinModule) {
                 try { next.onStop() } catch (_: Throwable) { }
+                try { next.onKernelDetach() } catch (_: Throwable) { }
                 activeModule = builtinModule
                 activeSource = "builtin"
-                try { builtinModule.onStart(ParentHostBridgeImpl(appCtx)) } catch (_: Throwable) { }
+                try {
+                    builtinModule.onKernelAttach(kernel)
+                    builtinModule.onStart(kernel.bridge)
+                } catch (_: Throwable) { }
             }
             false
         }
@@ -198,33 +207,31 @@ internal object ParentRuntimeManager {
         if (failCount >= MAX_BOOT_FAILS) {
             ParentDiag.error("ParentRuntime", "code=$code crashed $failCount times during boot, blacklisting")
             addBlacklist(appCtx, code)
-            prefs.edit().remove(KEY_BOOT_PENDING).remove(KEY_BOOT_FAILS).commit()
+            prefs.edit().remove(KEY_BOOT_PENDING).remove(KEY_BOOT_FAILS).remove(KEY_VERIFIED_CODE).commit()
             clearPointer(appCtx, keepCode = -1)
             return
         }
-        prefs.edit().putInt(KEY_BOOT_PENDING, code).putInt(KEY_BOOT_FAILS, failCount + 1).commit()
         try {
             apkFile.setReadOnly()
             val verified = ParentRuntimeVerify.verifySignedRuntimeApk(apkFile, allowedCerts(appCtx), ParentHostContract.HOST_API_VERSION)
                 ?: throw SecurityException("parent runtime signature verification failed")
             if (verified.runtimeCode != code) throw IllegalStateException("code mismatch")
+            val armProbation = prefs.getInt(KEY_VERIFIED_CODE, 0) != code || failCount > 0
+            if (armProbation) {
+                prefs.edit().putInt(KEY_BOOT_PENDING, code).putInt(KEY_BOOT_FAILS, failCount + 1).commit()
+                bootPendingCode = code
+            }
             val loaded = instantiateHotModule(appCtx, apkFile, code)
             activeSource = "hot"
             activeAssetsRoot = if (assetsDir.isDirectory) assetsDir else null
             if (!activateModule(appCtx, loaded)) throw IllegalStateException("hot onStart failed")
-            bootPendingCode = code
+            if (armProbation) markBootHealthy(appCtx)
             notifyChanged()
-            Thread {
-                try {
-                    Thread.sleep(BOOT_HEALTHY_MS)
-                    markBootHealthy(appCtx)
-                } catch (_: InterruptedException) { }
-            }.apply { isDaemon = true; name = "sotv-parent-rt-guard" }.start()
         } catch (t: Throwable) {
             ParentDiag.error("ParentRuntime", "boot hot runtime code=$code failed, reverting", t)
             bootPendingCode = 0
             addBlacklist(appCtx, code)
-            prefs.edit().remove(KEY_BOOT_PENDING).remove(KEY_BOOT_FAILS).commit()
+            prefs.edit().remove(KEY_BOOT_PENDING).remove(KEY_BOOT_FAILS).remove(KEY_VERIFIED_CODE).commit()
             activeSource = "builtin"
             activeAssetsRoot = null
             activateModule(appCtx, builtinModule)
@@ -232,13 +239,13 @@ internal object ParentRuntimeManager {
         }
     }
 
-    /** 家长端首屏挂载成功后立即清零启动防崩计数，避免切后台被系统回收误拉黑正常内核。 */
+    /** 家长端热更启动或首屏挂载成功后清零启动防崩计数并记录已验证版本，避免系统回收误拉黑。 */
     fun markBootHealthy(ctx: Context) {
         val code = bootPendingCode
         if (code <= 0 || activeSource != "hot" || activeCode() != code) return
         bootPendingCode = 0
         val appCtx = ctx.applicationContext ?: ctx
-        sp(appCtx).edit().remove(KEY_BOOT_PENDING).remove(KEY_BOOT_FAILS).commit()
+        sp(appCtx).edit().remove(KEY_BOOT_PENDING).remove(KEY_BOOT_FAILS).putInt(KEY_VERIFIED_CODE, code).commit()
         Thread {
             try {
                 cleanupOldDirs(appCtx, setOf(code))
@@ -343,32 +350,8 @@ internal object ParentRuntimeManager {
                 }
             }
             if (!downloaded) return false
-            val verified = ParentRuntimeVerify.verifySignedRuntimeApk(
-                tmpApk, allowedCerts(appCtx), ParentHostContract.HOST_API_VERSION
-            ) ?: return false
-            if (verified.runtimeCode != release.code) return false
-
-            val targetDir = File(rootDir(appCtx), "r${release.code}").apply { mkdirs() }
-            val targetApk = File(targetDir, "runtime.apk")
-            if (targetApk.exists()) { targetApk.setWritable(true); targetApk.delete() }
-            tmpApk.copyTo(targetApk, overwrite = true)
-            targetApk.setReadOnly()
-
-            val loaded = instantiateHotModule(appCtx, targetApk, release.code)
-            if (!activateModule(appCtx, loaded)) {
-                targetApk.setWritable(true)
-                targetApk.delete()
-                return false
-            }
-            pointerFile(appCtx).writeText(
-                JSONObject().put("code", release.code).put("version", release.version).toString(),
-                Charsets.UTF_8
-            )
-            activeSource = "hot"
-            cleanupOldDirs(appCtx, setOf(release.code))
-            ParentDiag.info("ParentRuntime", "hot-swapped parent runtime to v${release.version} (#${release.code})")
-            notifyChanged()
-            return true
+            val res = installSignedRuntimeApk(appCtx, tmpApk, release.sha256, release.source, "auto")
+            return res.optBoolean("ok")
         } catch (t: Throwable) {
             ParentDiag.error("ParentRuntime", "applyRelease failed", t)
             return false
@@ -377,6 +360,88 @@ internal object ParentRuntimeManager {
             updatingFlag.set(false)
         }
     }
+
+    /** 家长端引导加载器统一安装入口：验签、SHA-256、兼容范围校验后原地切换或落盘待重启。 */
+    @Synchronized
+    internal fun installSignedRuntimeApk(
+        ctx: Context,
+        apkFile: File,
+        expectedSha256: String = "",
+        source: String = "runtime",
+        applyMode: String = "auto"
+    ): JSONObject {
+        val appCtx = ctx.applicationContext ?: ctx
+        if (BuildConfig.LOCAL_ONLY) return JSONObject().put("ok", false).put("error", "纯本地版本不支持在线热更新")
+        if (!apkFile.isFile || apkFile.length() <= 0L) return JSONObject().put("ok", false).put("error", "热更安装包不存在")
+        val cleanSha = expectedSha256.trim().lowercase(java.util.Locale.US)
+        if (cleanSha.isNotEmpty() && !ParentRuntimeVerify.sha256File(apkFile).equals(cleanSha, ignoreCase = true)) {
+            return JSONObject().put("ok", false).put("error", "热更包校验和不一致")
+        }
+        val verified = ParentRuntimeVerify.verifySignedRuntimeApk(apkFile, allowedCerts(appCtx), ParentHostContract.HOST_API_VERSION)
+            ?: return JSONObject().put("ok", false).put("error", "热更包签名或兼容性校验未通过")
+        if (verified.runtimeCode in blacklist(appCtx)) {
+            return JSONObject().put("ok", false).put("error", "该内核版本已隔离")
+        }
+        val targetDir = File(rootDir(appCtx), "r${verified.runtimeCode}").apply { mkdirs() }
+        val targetApk = File(targetDir, "runtime.apk")
+        val targetAssets = File(targetDir, "assets")
+        if (targetApk.exists()) { targetApk.setWritable(true); targetApk.delete() }
+        if (apkFile.canonicalPath != targetApk.canonicalPath) apkFile.copyTo(targetApk, overwrite = true)
+        ParentRuntimeVerify.unpackAssets(targetApk, targetAssets)
+        targetApk.setReadOnly()
+
+        val prevAssets = activeAssetsRoot
+        val appliedLive: Boolean
+        if (applyMode.equals("stage", ignoreCase = true)) {
+            appliedLive = false
+        } else {
+            activeAssetsRoot = if (targetAssets.isDirectory) targetAssets else null
+            val loaded = try { instantiateHotModule(appCtx, targetApk, verified.runtimeCode) } catch (_: Throwable) { null }
+            appliedLive = loaded != null && activateModule(appCtx, loaded)
+            if (!appliedLive) activeAssetsRoot = prevAssets
+            if (applyMode.equals("live", ignoreCase = true) && !appliedLive) {
+                targetApk.setWritable(true); targetApk.delete()
+                return JSONObject().put("ok", false).put("error", "热更模块启动失败")
+            }
+        }
+        pointerFile(appCtx).writeText(
+            JSONObject().put("code", verified.runtimeCode).put("version", verified.runtimeVersion).toString(),
+            Charsets.UTF_8
+        )
+        if (appliedLive) {
+            sp(appCtx).edit().remove(KEY_BOOT_PENDING).remove(KEY_BOOT_FAILS).putInt(KEY_VERIFIED_CODE, verified.runtimeCode).commit()
+            activeSource = "hot"
+        }
+        cleanupOldDirs(appCtx, setOf(verified.runtimeCode))
+        ParentDiag.info("ParentRuntime", "installed parent runtime v${verified.runtimeVersion} (#${verified.runtimeCode}) live=$appliedLive from $source")
+        notifyChanged()
+        return JSONObject()
+            .put("ok", true)
+            .put("appliedLive", appliedLive)
+            .put("version", verified.runtimeVersion)
+            .put("code", verified.runtimeCode)
+    }
+
+    @Synchronized
+    internal fun rollbackToBuiltin(ctx: Context): JSONObject {
+        val appCtx = ctx.applicationContext ?: ctx
+        sp(appCtx).edit().remove(KEY_BOOT_PENDING).remove(KEY_BOOT_FAILS).remove(KEY_VERIFIED_CODE).commit()
+        clearPointer(appCtx, keepCode = -1)
+        activeSource = "builtin"
+        activeAssetsRoot = null
+        activateModule(appCtx, builtinModule)
+        notifyChanged()
+        return statusJson(appCtx)
+    }
+
+    internal fun statusJson(ctx: Context): JSONObject = JSONObject()
+        .put("version", activeVersion())
+        .put("code", activeCode())
+        .put("source", activeSource)
+        .put("builtinVersion", BuildConfig.PARENT_RUNTIME_VERSION)
+        .put("builtinCode", BuildConfig.PARENT_RUNTIME_CODE)
+        .put("hostApi", ParentHostContract.HOST_API_VERSION)
+        .put("canRollback", activeSource == "hot" || pointerFile(ctx).exists())
 
     private fun clearPointer(ctx: Context, keepCode: Int) {
         try { pointerFile(ctx).delete() } catch (_: Exception) { }

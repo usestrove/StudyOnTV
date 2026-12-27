@@ -1,6 +1,9 @@
 package com.studyontv.parent.runtime
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
 import com.studyontv.parent.host.ParentHostBridge
 import com.studyontv.parent.host.ParentHostWebSocket
 import com.studyontv.parent.host.ParentHostWebSocketListener
@@ -53,22 +56,162 @@ object ParentRemoteTunnel {
             .put("lastSeenAt", lastSeenAt)
     }
 
+    const val MAINTENANCE_MESSAGE = "正在维护中，请稍后再试。"
+    /** 协议能力代次：2 表示家长端已支持本地离线面板包与 PWA 短路，便于中继精准区分老版本静态流量。 */
+    const val PARENT_PROTOCOL_VERSION = 2
+    private const val INTERNET_CHECK_TTL_MS = 20_000L
+    private val INTERNET_PROBE_URLS = listOf(
+        "https://connect.rom.miui.com/generate_204",
+        "https://www.baidu.com"
+    )
+    private val internetCheckLock = Any()
+    @Volatile private var lastInternetCheckAt = 0L
+    @Volatile private var lastInternetCheckOk = false
+
+    internal enum class RelayFailureKind {
+        DEFINITE_SERVER,
+        POSSIBLE_UNREACHABLE,
+        OTHER
+    }
+
+    internal fun classifyRelayFailure(errorMsg: String): RelayFailureKind {
+        val m = errorMsg.trim().lowercase(Locale.US)
+        if (m.isEmpty()) return RelayFailureKind.OTHER
+        if (m.contains("local_only") || m.contains("仅本地隐私版") || m.contains("invalid_pair_code") || m.contains("配对码")) {
+            return RelayFailureKind.OTHER
+        }
+        if (m.contains("econnrefused") ||
+            m.contains("connection refused") ||
+            m.contains("ws handshake failed") ||
+            m.contains("ws upgrade failed") ||
+            m.contains("eof during handshake") ||
+            m.contains(" 502") ||
+            m.contains(" 503") ||
+            m.contains(" 504")
+        ) {
+            return RelayFailureKind.DEFINITE_SERVER
+        }
+        if (m.contains("timed out") ||
+            m.contains("timeout") ||
+            m.contains("连接超时") ||
+            m.contains("failed to connect") ||
+            m.contains("unable to connect") ||
+            m.contains("无法连接中继服务器") ||
+            m.contains("ehostunreach") ||
+            m.contains("enetunreach") ||
+            m.contains("no route to host") ||
+            m.contains("econnreset") ||
+            m.contains("connection reset") ||
+            m.contains("broken pipe") ||
+            m.contains("connectexception") ||
+            m.contains("sockettimeoutexception")
+        ) {
+            return RelayFailureKind.POSSIBLE_UNREACHABLE
+        }
+        return RelayFailureKind.OTHER
+    }
+
+    @Suppress("DEPRECATION")
+    private fun networkState(context: Context?): Pair<Boolean, Boolean> {
+        if (context == null) return true to false
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return true to false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val net = cm.activeNetwork ?: return false to false
+                val caps = cm.getNetworkCapabilities(net) ?: return false to false
+                val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                hasInternet to validated
+            } else {
+                val info = cm.activeNetworkInfo
+                val connected = info != null && info.isConnected
+                connected to false
+            }
+        } catch (_: Throwable) {
+            true to false
+        }
+    }
+
+    private fun checkGeneralInternet(bridge: ParentHostBridge): Boolean {
+        if (bridge.env.localOnly) return false
+        val now = System.currentTimeMillis()
+        if (now - lastInternetCheckAt < INTERNET_CHECK_TTL_MS) return lastInternetCheckOk
+        synchronized(internetCheckLock) {
+            val freshNow = System.currentTimeMillis()
+            if (freshNow - lastInternetCheckAt < INTERNET_CHECK_TTL_MS) return lastInternetCheckOk
+            var reachable = false
+            for (url in INTERNET_PROBE_URLS) {
+                val raw = try {
+                    val req = JSONObject()
+                        .put("method", "HEAD")
+                        .put("url", url)
+                        .put("timeoutMs", 1_800)
+                        .toString()
+                    bridge.httpRequest(req)
+                } catch (_: Exception) { "" }
+                val status = try { JSONObject(raw).optInt("status", 0) } catch (_: Exception) { 0 }
+                if (status in 200..499) {
+                    reachable = true
+                    break
+                }
+            }
+            lastInternetCheckAt = System.currentTimeMillis()
+            lastInternetCheckOk = reachable
+            return reachable
+        }
+    }
+
+    /** 确认本次失败是因为远程中继服务器连不上，而不是手机自身断网或配对鉴权失败。 */
+    internal fun isRelayServerUnreachable(
+        context: Context?,
+        bridge: ParentHostBridge,
+        errorMsg: String,
+        internetProbe: (() -> Boolean)? = null
+    ): Boolean {
+        if (bridge.env.localOnly) return false
+        return when (classifyRelayFailure(errorMsg)) {
+            RelayFailureKind.DEFINITE_SERVER -> true
+            RelayFailureKind.POSSIBLE_UNREACHABLE -> {
+                val (hasNet, validated) = networkState(context)
+                if (!hasNet) return false
+                if (validated && internetProbe == null) return true
+                internetProbe?.invoke() ?: checkGeneralInternet(bridge)
+            }
+            RelayFailureKind.OTHER -> false
+        }
+    }
+
     data class ProbeResult(
         val ok: Boolean,
         val online: Boolean,
         val device: RemoteDevice? = null,
-        val error: String = ""
+        val error: String = "",
+        val relayUnreachable: Boolean = false,
+        val uiHash: String = ""
+    )
+
+    data class ApiCallResult(
+        val ok: Boolean,
+        val status: Int,
+        val body: String = "",
+        val error: String = "",
+        val relayUnreachable: Boolean = false
     )
 
     fun loadSaved(bridge: ParentHostBridge): List<RemoteDevice> {
         if (bridge.env.localOnly) return emptyList()
+        if (ParentRelayEndpoint.current() == null) ParentRelayEndpoint.loadCached(bridge)
+        val defaultUrl = ParentRelayEndpoint.currentDefaultRelayUrl()
         val raw = bridge.kvGet(KV_REMOTE_DEVICES)
         val arr = try { JSONArray(raw.ifBlank { "[]" }) } catch (_: Exception) { return emptyList() }
         val out = ArrayList<RemoteDevice>(arr.length())
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             val pairCode = o.optString("pairCode").trim()
-            val parsed = ParentRemoteCrypto.parsePairCode(pairCode) ?: continue
+            val fallbackUrl = defaultUrl.ifEmpty { o.optString("relayUrl").trim() }
+            val parsed = ParentRemoteCrypto.parsePairCode(pairCode, defaultRelayUrl = fallbackUrl, allowEmptyRelayUrl = true) ?: continue
+            val resolved = ParentRelayEndpoint.resolveForPair(pairCode, parsed.relayUrl)
             val keys = ParentRemoteCrypto.deriveKeys(parsed.rawKey)
             val id = o.optString("id").trim().ifEmpty { "remote:${keys.roomId.take(12)}" }
             out.add(
@@ -76,7 +219,7 @@ object ParentRemoteTunnel {
                     id = id,
                     name = o.optString("name").trim().ifEmpty { "远程设备" },
                     pairCode = parsed.normalizedCode,
-                    relayUrl = parsed.relayUrl,
+                    relayUrl = resolved.relayUrl.ifEmpty { parsed.relayUrl },
                     roomId = keys.roomId,
                     version = LanDeviceUpgrader.cleanVersion(o.optString("version")),
                     isTv = o.optBoolean("isTv", true),
@@ -88,17 +231,30 @@ object ParentRemoteTunnel {
         return out
     }
 
-    fun saveOrUpdate(bridge: ParentHostBridge, dev: RemoteDevice): List<RemoteDevice> {
-        val existing = loadSaved(bridge).filter { it.roomId != dev.roomId && it.id != dev.id }
-        val next = (listOf(dev) + existing).take(16)
+    private val remoteStoreLock = Any()
+
+    fun saveOrUpdate(bridge: ParentHostBridge, dev: RemoteDevice): List<RemoteDevice> = synchronized(remoteStoreLock) {
+        val current = loadSaved(bridge)
+        val idx = current.indexOfFirst { it.roomId == dev.roomId || it.id == dev.id }
+        val next = if (idx >= 0) {
+            val out = ArrayList<RemoteDevice>(current.size)
+            for (i in current.indices) {
+                val item = current[i]
+                if (i == idx) out.add(dev)
+                else if (item.roomId != dev.roomId && item.id != dev.id) out.add(item)
+            }
+            out
+        } else {
+            (current + dev).takeLast(16)
+        }
         persistList(bridge, next)
-        return next
+        next
     }
 
-    fun removeByRoomOrId(bridge: ParentHostBridge, idOrRoom: String): List<RemoteDevice> {
+    fun removeByRoomOrId(bridge: ParentHostBridge, idOrRoom: String): List<RemoteDevice> = synchronized(remoteStoreLock) {
         val next = loadSaved(bridge).filter { it.id != idOrRoom && it.roomId != idOrRoom }
         persistList(bridge, next)
-        return next
+        next
     }
 
     private fun persistList(bridge: ParentHostBridge, list: List<RemoteDevice>) {
@@ -112,14 +268,60 @@ object ParentRemoteTunnel {
         bridge: ParentHostBridge,
         rawPairCode: String,
         timeoutMs: Long = 5_000L,
-        existing: RemoteDevice? = null
+        existing: RemoteDevice? = null,
+        context: Context? = null,
+        internetProbe: (() -> Boolean)? = null
     ): ProbeResult {
         if (bridge.env.localOnly) return ProbeResult(ok = false, online = false, error = "仅本地隐私版不支持远程连接")
-        val parsed = ParentRemoteCrypto.parsePairCode(rawPairCode)
-            ?: return ProbeResult(ok = false, online = false, error = "配对码格式无效")
+        if (ParentRelayEndpoint.current() == null) {
+            ParentRelayEndpoint.loadCached(bridge)
+            if (ParentRelayEndpoint.current() == null) ParentRelayEndpoint.refresh(bridge, force = false)
+        }
+        val parsed = ParentRemoteCrypto.parsePairCode(
+            rawPairCode,
+            defaultRelayUrl = ParentRelayEndpoint.currentDefaultRelayUrl().ifEmpty { existing?.relayUrl.orEmpty() },
+            allowEmptyRelayUrl = true
+        ) ?: return ProbeResult(ok = false, online = false, error = "配对码格式无效")
+        var resolved = ParentRelayEndpoint.resolveForPair(rawPairCode, parsed.relayUrl)
+        if (resolved.usingOfficial && resolved.maintenanceMessage == null && resolved.relayUrl.isEmpty()) {
+            ParentRelayEndpoint.refresh(bridge, force = true)
+            resolved = ParentRelayEndpoint.resolveForPair(rawPairCode, parsed.relayUrl)
+        }
+        if (resolved.maintenanceMessage != null) {
+            return ProbeResult(ok = false, online = false, device = existing, error = resolved.maintenanceMessage!!, relayUnreachable = true)
+        }
+        if (resolved.relayUrl.isEmpty()) {
+            return ProbeResult(ok = false, online = false, device = existing, error = MAINTENANCE_MESSAGE, relayUnreachable = true)
+        }
+        val triedUrls = LinkedHashSet<String>()
+        triedUrls.add(resolved.relayUrl)
+        var latest = probeWithUrl(bridge, parsed, resolved.relayUrl, timeoutMs, existing, context, internetProbe)
+        if (!latest.ok && (resolved.usingOfficial || ParentRelayEndpoint.current() == null)) {
+            ParentRelayEndpoint.refresh(bridge, force = true)
+            val updated = ParentRelayEndpoint.resolveForPair(rawPairCode, parsed.relayUrl)
+            if (updated.maintenanceMessage != null) {
+                return ProbeResult(ok = false, online = false, device = existing, error = updated.maintenanceMessage, relayUnreachable = true)
+            }
+            if (updated.relayUrl.isNotEmpty() && triedUrls.add(updated.relayUrl)) {
+                latest = probeWithUrl(bridge, parsed, updated.relayUrl, timeoutMs, existing, context, internetProbe)
+            }
+        }
+        return latest
+    }
+
+    private fun probeWithUrl(
+        bridge: ParentHostBridge,
+        parsed: ParentRemoteCrypto.ParsedPairCode,
+        targetRelayUrl: String,
+        timeoutMs: Long,
+        existing: RemoteDevice?,
+        context: Context?,
+        internetProbe: (() -> Boolean)?
+    ): ProbeResult {
         val keys = ParentRemoteCrypto.deriveKeys(parsed.rawKey)
         val ecdh = ParentRemoteCrypto.EphemeralEcdh()
         val linkKeyRef = AtomicReference<ByteArray?>(null)
+        val relayReached = AtomicBoolean(false)
         val relayConfirmedOnline = AtomicBoolean(false)
         val reqId = ParentRemoteCrypto.randomHex(8)
         val latch = CountDownLatch(1)
@@ -134,7 +336,16 @@ object ParentRemoteTunnel {
             if (resultRef.compareAndSet(null, res)) latch.countDown()
         }
 
-        val ws = bridge.openWebSocket(parsed.relayUrl, "{}", object : ParentHostWebSocketListener {
+        fun decorateFailure(res: ProbeResult): ProbeResult {
+            if (res.ok || relayReached.get()) return res
+            val previouslyConnected = existing != null && existing.lastSeenAt > 0L
+            if (previouslyConnected && isRelayServerUnreachable(context, bridge, res.error, internetProbe)) {
+                return res.copy(error = MAINTENANCE_MESSAGE, relayUnreachable = true)
+            }
+            return res
+        }
+
+        val ws = bridge.openWebSocket(targetRelayUrl, "{}", object : ParentHostWebSocketListener {
             override fun onOpen() {
                 try { wsReady.await(2, TimeUnit.SECONDS) } catch (_: InterruptedException) { return }
                 val reg = JSONObject()
@@ -143,6 +354,7 @@ object ParentRemoteTunnel {
                     .put("room", keys.roomId)
                     .put("parAuth", keys.parAuth)
                     .put("pub", ecdh.publicKeyBase64)
+                    .put("pv", PARENT_PROTOCOL_VERSION)
                     .toString()
                 wsRef.get()?.sendText(reg)
             }
@@ -150,8 +362,12 @@ object ParentRemoteTunnel {
             override fun onText(text: String) {
                 val env = try { JSONObject(text) } catch (_: Exception) { return }
                 when (env.optString("t")) {
-                    "err" -> finish(ProbeResult(ok = false, online = false, error = env.optString("code", "auth_failed")))
+                    "err" -> {
+                        relayReached.set(true)
+                        finish(ProbeResult(ok = false, online = false, error = env.optString("code", "auth_failed")))
+                    }
                     "ready" -> {
+                        relayReached.set(true)
                         val linkKey = ecdh.deriveLinkKey(keys.roomId, env.optString("pub"))
                         if (linkKey == null) {
                             finish(ProbeResult(ok = false, online = false, error = "密钥协商失败"))
@@ -167,7 +383,7 @@ object ParentRemoteTunnel {
                                         id = fallbackId(),
                                         name = "远程设备",
                                         pairCode = parsed.normalizedCode,
-                                        relayUrl = parsed.relayUrl,
+                                        relayUrl = targetRelayUrl,
                                         roomId = keys.roomId,
                                         version = "",
                                         isTv = true,
@@ -193,6 +409,10 @@ object ParentRemoteTunnel {
                             val devVer = LanDeviceUpgrader.cleanVersion(obj.optString("version")).ifBlank { existing?.version.orEmpty() }
                             val devQ = obj.optInt("questions", existing?.questions ?: 0).coerceAtLeast(0)
                             val devIsTv = if (obj.has("isTv")) obj.optBoolean("isTv", existing?.isTv ?: true) else (existing?.isTv ?: true)
+                            val devUiHash = obj.optString("uiHash").trim()
+                            if (context != null && devUiHash.isNotEmpty() && devUiHash != ParentAdminUiStore.activeHash(context)) {
+                                ParentAdminUiStore.syncAsync(context, bridge, force = true)
+                            }
                             finish(
                                 ProbeResult(
                                     ok = true,
@@ -201,13 +421,14 @@ object ParentRemoteTunnel {
                                         id = devId,
                                         name = devName,
                                         pairCode = parsed.normalizedCode,
-                                        relayUrl = parsed.relayUrl,
+                                        relayUrl = targetRelayUrl,
                                         roomId = keys.roomId,
                                         version = devVer,
                                         isTv = devIsTv,
                                         questions = devQ,
                                         lastSeenAt = System.currentTimeMillis()
-                                    )
+                                    ),
+                                    uiHash = devUiHash
                                 )
                             )
                         }
@@ -220,37 +441,225 @@ object ParentRemoteTunnel {
         })
         wsRef.set(ws)
         wsReady.countDown()
-        if (ws == null) return ProbeResult(ok = false, online = false, error = "无法连接中继服务器")
+        if (ws == null) return decorateFailure(ProbeResult(ok = false, online = false, error = "无法连接中继服务器"))
         try {
             latch.await(timeoutMs.coerceIn(1_500L, 12_000L), TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {
         } finally {
             try { ws.close(1000, "probe_done") } catch (_: Exception) { }
         }
-        resultRef.get()?.let { return it }
+        resultRef.get()?.let { return decorateFailure(it) }
         // 若中继已明确回告设备在线，但设备休眠唤醒较慢未能及时回 pong，仍保留在线状态
         if (relayConfirmedOnline.get()) {
             val merged = (existing ?: RemoteDevice(
                 id = fallbackId(),
                 name = "远程设备",
                 pairCode = parsed.normalizedCode,
-                relayUrl = parsed.relayUrl,
+                relayUrl = targetRelayUrl,
                 roomId = keys.roomId,
                 version = "",
                 isTv = true,
                 questions = 0,
                 lastSeenAt = System.currentTimeMillis()
-            )).copy(lastSeenAt = System.currentTimeMillis())
+            )).copy(relayUrl = targetRelayUrl, lastSeenAt = System.currentTimeMillis())
             return ProbeResult(ok = true, online = true, device = merged)
         }
-        return ProbeResult(ok = false, online = false, error = "连接超时")
+        return decorateFailure(ProbeResult(ok = false, online = false, error = "连接超时"))
+    }
+
+    /** 单次远程加密 API 调用：用于首页快捷操作，无需启动 WebView，单次请求约 300 字节。 */
+    fun invokeSingleApi(
+        bridge: ParentHostBridge,
+        rawPairCode: String,
+        method: String,
+        path: String,
+        bodyJson: String = "",
+        timeoutMs: Long = 8_000L,
+        existing: RemoteDevice? = null,
+        context: Context? = null,
+        internetProbe: (() -> Boolean)? = null
+    ): ApiCallResult {
+        if (bridge.env.localOnly) return ApiCallResult(false, 403, error = "仅本地隐私版不支持远程连接")
+        if (ParentRelayEndpoint.current() == null) {
+            ParentRelayEndpoint.loadCached(bridge)
+            if (ParentRelayEndpoint.current() == null) ParentRelayEndpoint.refresh(bridge, force = false)
+        }
+        val parsed = ParentRemoteCrypto.parsePairCode(
+            rawPairCode,
+            defaultRelayUrl = ParentRelayEndpoint.currentDefaultRelayUrl().ifEmpty { existing?.relayUrl.orEmpty() },
+            allowEmptyRelayUrl = true
+        ) ?: return ApiCallResult(false, 400, error = "配对码格式无效")
+        var resolved = ParentRelayEndpoint.resolveForPair(rawPairCode, parsed.relayUrl)
+        if (resolved.usingOfficial && resolved.maintenanceMessage == null && resolved.relayUrl.isEmpty()) {
+            ParentRelayEndpoint.refresh(bridge, force = true)
+            resolved = ParentRelayEndpoint.resolveForPair(rawPairCode, parsed.relayUrl)
+        }
+        if (resolved.maintenanceMessage != null || resolved.relayUrl.isEmpty()) {
+            return ApiCallResult(false, 503, error = resolved.maintenanceMessage ?: MAINTENANCE_MESSAGE, relayUnreachable = true)
+        }
+        val triedUrls = LinkedHashSet<String>()
+        triedUrls.add(resolved.relayUrl)
+        var latest = invokeSingleApiWithUrl(bridge, parsed, resolved.relayUrl, method, path, bodyJson, timeoutMs, existing, context, internetProbe)
+        if (!latest.ok && latest.status == 0 && (resolved.usingOfficial || ParentRelayEndpoint.current() == null)) {
+            ParentRelayEndpoint.refresh(bridge, force = true)
+            val updated = ParentRelayEndpoint.resolveForPair(rawPairCode, parsed.relayUrl)
+            if (updated.maintenanceMessage != null) {
+                return ApiCallResult(false, 503, error = updated.maintenanceMessage, relayUnreachable = true)
+            }
+            if (updated.relayUrl.isNotEmpty() && triedUrls.add(updated.relayUrl)) {
+                latest = invokeSingleApiWithUrl(bridge, parsed, updated.relayUrl, method, path, bodyJson, timeoutMs, existing, context, internetProbe)
+            }
+        }
+        return latest
+    }
+
+    private fun invokeSingleApiWithUrl(
+        bridge: ParentHostBridge,
+        parsed: ParentRemoteCrypto.ParsedPairCode,
+        targetRelayUrl: String,
+        method: String,
+        path: String,
+        bodyJson: String,
+        timeoutMs: Long,
+        existing: RemoteDevice?,
+        context: Context?,
+        internetProbe: (() -> Boolean)?
+    ): ApiCallResult {
+        val keys = ParentRemoteCrypto.deriveKeys(parsed.rawKey)
+        val ecdh = ParentRemoteCrypto.EphemeralEcdh()
+        val linkKeyRef = AtomicReference<ByteArray?>(null)
+        val relayReached = AtomicBoolean(false)
+        val reqId = ParentRemoteCrypto.randomHex(8)
+        val latch = CountDownLatch(1)
+        val resultRef = AtomicReference<ApiCallResult?>(null)
+        val wsRef = AtomicReference<ParentHostWebSocket?>(null)
+        val wsReady = CountDownLatch(1)
+        val cleanMethod = method.trim().uppercase(Locale.US)
+        val bodyBytes = bodyJson.toByteArray(Charsets.UTF_8)
+        val contentType = if (bodyBytes.isNotEmpty()) "application/json; charset=utf-8" else ""
+        val chunkLock = Any()
+        var respStatus = 502
+        var respGzipped = false
+        var respChunks: Array<ByteArray?>? = null
+        var respReceived = 0
+
+        fun finish(res: ApiCallResult) {
+            if (resultRef.compareAndSet(null, res)) latch.countDown()
+        }
+
+        fun decorateFailure(res: ApiCallResult): ApiCallResult {
+            if (res.ok || relayReached.get()) return res
+            val previouslyConnected = existing != null && existing.lastSeenAt > 0L
+            if (previouslyConnected && isRelayServerUnreachable(context, bridge, res.error, internetProbe)) {
+                return res.copy(error = MAINTENANCE_MESSAGE, relayUnreachable = true)
+            }
+            return res
+        }
+
+        val ws = bridge.openWebSocket(targetRelayUrl, "{}", object : ParentHostWebSocketListener {
+            override fun onOpen() {
+                try { wsReady.await(2, TimeUnit.SECONDS) } catch (_: InterruptedException) { return }
+                val reg = JSONObject()
+                    .put("t", "reg")
+                    .put("role", "parent")
+                    .put("room", keys.roomId)
+                    .put("parAuth", keys.parAuth)
+                    .put("pub", ecdh.publicKeyBase64)
+                    .put("pv", PARENT_PROTOCOL_VERSION)
+                    .toString()
+                wsRef.get()?.sendText(reg)
+            }
+
+            override fun onText(text: String) {
+                val env = try { JSONObject(text) } catch (_: Exception) { return }
+                when (env.optString("t")) {
+                    "err" -> {
+                        relayReached.set(true)
+                        finish(ApiCallResult(false, 403, error = env.optString("code", "auth_failed")))
+                    }
+                    "ready" -> {
+                        relayReached.set(true)
+                        val linkKey = ecdh.deriveLinkKey(keys.roomId, env.optString("pub"))
+                        if (linkKey == null) {
+                            finish(ApiCallResult(false, 0, error = "密钥协商失败"))
+                            return
+                        }
+                        linkKeyRef.set(linkKey)
+                        if (!env.optBoolean("online", false)) {
+                            finish(ApiCallResult(false, 503, error = "设备暂不在线"))
+                            return
+                        }
+                        val (wireBytes, gz) = ParentRemoteCrypto.gzipIfSmaller(bodyBytes, contentType)
+                        val inner = JSONObject()
+                            .put("k", "req")
+                            .put("id", reqId)
+                            .put("i", 0)
+                            .put("n", 1)
+                            .put("m", cleanMethod)
+                            .put("p", path)
+                            .put("ct", contentType)
+                            .put("gz", gz)
+                            .put("b", ParentRemoteCrypto.encodeBase64(wireBytes))
+                        val cipher = ParentRemoteCrypto.encrypt(linkKey, keys.roomId, "c2s", inner.toString().toByteArray(Charsets.UTF_8))
+                        if (wsRef.get()?.sendText(JSONObject().put("t", "msg").put("d", cipher).toString()) != true) {
+                            finish(ApiCallResult(false, 0, error = "指令发送失败"))
+                        }
+                    }
+                    "msg" -> {
+                        val linkKey = linkKeyRef.get() ?: return
+                        val plain = ParentRemoteCrypto.decrypt(linkKey, keys.roomId, "s2c", env.optString("d")) ?: return
+                        val obj = try { JSONObject(String(plain, Charsets.UTF_8)) } catch (_: Exception) { return }
+                        if (obj.optString("k") != "res" || obj.optString("id") != reqId) return
+                        val idx = obj.optInt("i", 0)
+                        val total = obj.optInt("n", 1).coerceIn(1, 32)
+                        val chunk = ParentRemoteCrypto.decodeBase64(obj.optString("b")) ?: ByteArray(0)
+                        synchronized(chunkLock) {
+                            if (idx == 0) {
+                                respStatus = obj.optInt("s", 200)
+                                respGzipped = obj.optBoolean("gz", false)
+                            }
+                            if (respChunks == null) respChunks = arrayOfNulls(total)
+                            val arr = respChunks ?: return
+                            if (idx in arr.indices && arr[idx] == null) {
+                                arr[idx] = chunk
+                                respReceived++
+                            }
+                            if (respReceived >= total) {
+                                val merged = ByteArrayOutputStream()
+                                for (part in arr) if (part != null) merged.write(part)
+                                val raw = merged.toByteArray()
+                                val finalBytes = if (respGzipped) ParentRemoteCrypto.gunzip(raw) ?: raw else raw
+                                val textBody = String(finalBytes, Charsets.UTF_8)
+                                val ok = respStatus in 200..299
+                                finish(ApiCallResult(ok = ok, status = respStatus, body = textBody, error = if (ok) "" else "HTTP $respStatus"))
+                            }
+                        }
+                    }
+                }
+            }
+
+            override fun onFailure(message: String) = finish(ApiCallResult(false, 0, error = message.take(120)))
+            override fun onClosed(code: Int, reason: String) = finish(ApiCallResult(false, 0, error = reason.ifBlank { "连接已断开" }))
+        })
+        wsRef.set(ws)
+        wsReady.countDown()
+        if (ws == null) return decorateFailure(ApiCallResult(false, 0, error = "无法连接中继服务器"))
+        try {
+            latch.await(timeoutMs.coerceIn(2_000L, 15_000L), TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+        } finally {
+            try { ws.close(1000, "single_api_done") } catch (_: Exception) { }
+        }
+        return decorateFailure(resultRef.get() ?: ApiCallResult(false, 0, error = "请求超时"))
     }
 
     /** 本机 127.0.0.1 反向 HTTP 代理，把 WebView 请求端到端加密后经中继转发至目标电视/平板。 */
     class RemoteLoopbackProxy(
-        context: Context,
+        private val context: Context,
         private val bridge: ParentHostBridge,
         pairCode: String,
+        previouslyConnected: Boolean = true,
+        private val onRemoteEvent: (JSONObject) -> Unit = {},
         private val onStatusChange: (String) -> Unit
     ) {
         private class TunnelResponse(val status: Int, val contentType: String, val body: ByteArray)
@@ -266,11 +675,21 @@ object ParentRemoteTunnel {
             @Volatile var result: TunnelResponse? = null
         }
 
-        private val parsed = requireNotNull(ParentRemoteCrypto.parsePairCode(pairCode)) { "invalid pair code" }
+        private val rawPairCode = pairCode.trim()
+        private val parsed = requireNotNull(
+            ParentRemoteCrypto.parsePairCode(
+                rawPairCode,
+                defaultRelayUrl = ParentRelayEndpoint.currentDefaultRelayUrl(),
+                allowEmptyRelayUrl = true
+            )
+        ) { "invalid pair code" }
         private val keys = ParentRemoteCrypto.deriveKeys(parsed.rawKey)
         private val authSecret = ParentRemoteCrypto.randomHex(16)
         private val cacheDir = File(context.cacheDir, "sotv-remote-assets").apply { mkdirs() }
         private val closed = AtomicBoolean(false)
+        private val everConnected = AtomicBoolean(previouslyConnected)
+        private val relayReached = AtomicBoolean(false)
+        private val maintenanceMode = AtomicBoolean(false)
         private val peerOnline = AtomicBoolean(false)
         private val onlineLatchRef = AtomicReference(CountDownLatch(1))
         private val pending = ConcurrentHashMap<String, PendingCall>()
@@ -317,13 +736,22 @@ object ParentRemoteTunnel {
 
         private fun connectWs() {
             if (closed.get()) return
-            onStatusChange("connecting")
+            val target = ParentRelayEndpoint.resolveForPair(rawPairCode, parsed.relayUrl)
+            if (target.maintenanceMessage != null || target.relayUrl.isEmpty()) {
+                maintenanceMode.set(true)
+                onStatusChange("maintenance")
+                if (target.usingOfficial) ParentRelayEndpoint.refreshAsync(bridge, force = true)
+                scheduleReconnect(delaySec = 15L)
+                return
+            }
+            if (!maintenanceMode.get()) onStatusChange("connecting")
+            relayReached.set(false)
             peerOnline.set(false)
             activeLinkKey = null
             onlineLatchRef.set(CountDownLatch(1))
             val ecdh = ParentRemoteCrypto.EphemeralEcdh()
             val wsReady = CountDownLatch(1)
-            val created = bridge.openWebSocket(parsed.relayUrl, "{}", object : ParentHostWebSocketListener {
+            val created = bridge.openWebSocket(target.relayUrl, "{}", object : ParentHostWebSocketListener {
                 override fun onOpen() {
                     try { wsReady.await(2, TimeUnit.SECONDS) } catch (_: InterruptedException) { return }
                     if (closed.get()) return
@@ -333,6 +761,7 @@ object ParentRemoteTunnel {
                         .put("room", keys.roomId)
                         .put("parAuth", keys.parAuth)
                         .put("pub", ecdh.publicKeyBase64)
+                        .put("pv", PARENT_PROTOCOL_VERSION)
                         .toString()
                     synchronized(wsLock) { ws?.sendText(reg) }
                 }
@@ -343,44 +772,55 @@ object ParentRemoteTunnel {
                 }
 
                 override fun onClosed(code: Int, reason: String) {
-                    handleWsDrop("reconnecting")
+                    handleWsDrop("reconnecting", reason)
                 }
 
                 override fun onFailure(message: String) {
-                    handleWsDrop("reconnecting")
+                    handleWsDrop("reconnecting", message)
                 }
             })
             synchronized(wsLock) { ws = created }
             wsReady.countDown()
             if (created == null) {
-                scheduleReconnect()
+                handleWsDrop("reconnecting", "无法连接中继服务器")
                 return
             }
             pingTask?.cancel(false)
             pingTask = scheduler.scheduleAtFixedRate({
                 if (!closed.get()) {
                     val ok = synchronized(wsLock) { ws?.sendText("""{"t":"ping"}""") == true }
-                    if (!ok) handleWsDrop("reconnecting")
+                    if (!ok) handleWsDrop("reconnecting", "心跳发送失败")
                 }
             }, 25, 25, TimeUnit.SECONDS)
         }
 
-        private fun handleWsDrop(status: String) {
+        private fun handleWsDrop(status: String, reason: String = "") {
             if (closed.get()) return
             peerOnline.set(false)
-            onStatusChange(status)
+            val unreachable = everConnected.get() &&
+                !relayReached.get() &&
+                isRelayServerUnreachable(context, bridge, reason)
+            if (unreachable) {
+                maintenanceMode.set(true)
+                onStatusChange("maintenance")
+            } else {
+                onStatusChange(if (maintenanceMode.get()) "maintenance" else status)
+            }
             synchronized(wsLock) {
                 try { ws?.close(1000, "drop") } catch (_: Exception) { }
                 ws = null
             }
             for (call in pending.values) call.latch.countDown()
+            if (ParentRelayEndpoint.usesOfficialRelay(rawPairCode, parsed.relayUrl)) {
+                ParentRelayEndpoint.refreshAsync(bridge, force = true)
+            }
             scheduleReconnect()
         }
 
-        private fun scheduleReconnect() {
+        private fun scheduleReconnect(delaySec: Long = 2L) {
             if (closed.get()) return
             try {
-                scheduler.schedule({ if (!closed.get()) connectWs() }, 2, TimeUnit.SECONDS)
+                scheduler.schedule({ if (!closed.get()) connectWs() }, delaySec, TimeUnit.SECONDS)
             } catch (_: Exception) { }
         }
 
@@ -388,6 +828,9 @@ object ParentRemoteTunnel {
             val env = try { JSONObject(text) } catch (_: Exception) { return }
             when (env.optString("t")) {
                 "ready" -> {
+                    relayReached.set(true)
+                    maintenanceMode.set(false)
+                    everConnected.set(true)
                     val linkKey = ecdh.deriveLinkKey(keys.roomId, env.optString("pub"))
                     if (linkKey == null) {
                         handleWsDrop("error")
@@ -413,12 +856,21 @@ object ParentRemoteTunnel {
                         onStatusChange("offline")
                     }
                 }
-                "err" -> onStatusChange("error")
+                "err" -> {
+                    relayReached.set(true)
+                    maintenanceMode.set(false)
+                    onStatusChange("error")
+                }
                 "msg" -> {
                     val linkKey = activeLinkKey ?: return
                     val plain = ParentRemoteCrypto.decrypt(linkKey, keys.roomId, "s2c", env.optString("d")) ?: return
                     val obj = try { JSONObject(String(plain, Charsets.UTF_8)) } catch (_: Exception) { return }
-                    if (obj.optString("k") != "res") return
+                    val kind = obj.optString("k")
+                    if (kind == "evt") {
+                        try { onRemoteEvent(obj) } catch (_: Throwable) { }
+                        return
+                    }
+                    if (kind != "res") return
                     val reqId = obj.optString("id")
                     val call = pending[reqId] ?: return
                     val idx = obj.optInt("i", 0)
@@ -500,6 +952,21 @@ object ParentRemoteTunnel {
                 }
 
                 if (method == "GET") {
+                    ParentAdminUiStore.shortCircuitPwaAsset(target)?.let { hit ->
+                        writeHttp(sock, hit.status, hit.contentType, hit.body, cacheControlOverride = hit.cacheControl)
+                        return
+                    }
+                    val pathOnly = target.substringBefore('?').trim()
+                    if ((pathOnly == "/admin" || pathOnly == "/admin/" || pathOnly == "/admin/index.html") &&
+                        ParentAdminUiStore.activeHash(context).isEmpty() &&
+                        !bridge.env.localOnly
+                    ) {
+                        ParentAdminUiStore.ensureReadyBlocking(context, bridge, timeoutMs = 3_500L)
+                    }
+                    ParentAdminUiStore.readAsset(context, target)?.let { hit ->
+                        writeHttp(sock, hit.status, hit.contentType, hit.body, cacheControlOverride = hit.cacheControl)
+                        return
+                    }
                     readCachedAsset(target)?.let { (ct, bytes) ->
                         writeHttp(sock, 200, ct, bytes, immutableCache = true)
                         return
@@ -508,7 +975,13 @@ object ParentRemoteTunnel {
 
                 val tunnelResp = invokeOverTunnel(method, target, contentType, reqBody)
                 if (tunnelResp == null) {
-                    val body = if (target.startsWith("/api/")) """{"error":"remote_offline","message":"设备暂不在线，请稍后重试"}""" else "设备暂不在线"
+                    val isMaint = maintenanceMode.get()
+                    val body = if (target.startsWith("/api/")) {
+                        if (isMaint) """{"error":"relay_maintenance","message":"$MAINTENANCE_MESSAGE"}"""
+                        else """{"error":"remote_offline","message":"设备暂不在线，请稍后重试"}"""
+                    } else {
+                        if (isMaint) MAINTENANCE_MESSAGE else "设备暂不在线"
+                    }
                     writeHttp(sock, 503, if (target.startsWith("/api/")) "application/json; charset=utf-8" else "text/plain; charset=utf-8", body.toByteArray())
                     return
                 }
@@ -575,15 +1048,36 @@ object ParentRemoteTunnel {
         }
 
         private fun isImmutableAssetPath(path: String): Boolean {
-            if (!path.startsWith("/admin/assets/") || path.contains("?") || path.contains("..")) return false
-            val name = path.substringAfterLast('/')
-            return name.contains('-') && (name.endsWith(".js") || name.endsWith(".mjs") || name.endsWith(".css"))
+            if (path.contains("?") || path.contains("..") || path.contains('\\')) return false
+            if (path.startsWith("/admin/assets/")) {
+                val name = path.substringAfterLast('/')
+                return name.contains('-') && (name.endsWith(".js") || name.endsWith(".mjs") || name.endsWith(".css"))
+            }
+            if (path.startsWith("/admin/katex/") || path.startsWith("/admin/notices/")) return true
+            if (path.startsWith("/api/media/")) {
+                val name = path.removePrefix("/api/media/")
+                val dot = name.indexOf('.')
+                if (dot == 64 && !name.contains('/')) {
+                    val hex = name.substring(0, 64)
+                    val ext = name.substring(65).lowercase(Locale.US)
+                    return hex.all { it in '0'..'9' || it in 'a'..'f' } &&
+                        (ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "webp" || ext == "svg")
+                }
+            }
+            return false
         }
 
         private fun cacheFileFor(path: String): File? {
             if (!isImmutableAssetPath(path)) return null
-            val safe = path.removePrefix("/admin/assets/").replace('/', '_')
-            if (safe.isEmpty() || safe.length > 120 || safe.any { it !in 'a'..'z' && it !in 'A'..'Z' && it !in '0'..'9' && it != '.' && it != '-' && it != '_' }) return null
+            val prefix = when {
+                path.startsWith("/admin/assets/") -> "a_" + path.removePrefix("/admin/assets/")
+                path.startsWith("/admin/katex/") -> "k_" + path.removePrefix("/admin/katex/")
+                path.startsWith("/admin/notices/") -> "n_" + path.removePrefix("/admin/notices/")
+                path.startsWith("/api/media/") -> "m_" + path.removePrefix("/api/media/")
+                else -> return null
+            }
+            val safe = prefix.replace('/', '_')
+            if (safe.isEmpty() || safe.length > 140 || safe.any { it !in 'a'..'z' && it !in 'A'..'Z' && it !in '0'..'9' && it != '.' && it != '-' && it != '_' }) return null
             return File(cacheDir, safe)
         }
 
@@ -591,18 +1085,22 @@ object ParentRemoteTunnel {
             val f = cacheFileFor(path) ?: return null
             if (!f.isFile || f.length() <= 0L) return null
             return try {
-                val ct = when {
-                    path.endsWith(".css") -> "text/css; charset=utf-8"
-                    else -> "application/javascript; charset=utf-8"
-                }
-                ct to f.readBytes()
+                f.setLastModified(System.currentTimeMillis())
+                ParentAdminUiStore.guessMime(path) to f.readBytes()
             } catch (_: Exception) { null }
         }
 
         private fun maybeCacheAsset(path: String, contentType: String, bytes: ByteArray) {
             val f = cacheFileFor(path) ?: return
             if (bytes.isEmpty() || bytes.size > 4 * 1024 * 1024) return
-            if (!contentType.contains("javascript") && !contentType.contains("css")) return
+            val lowerCt = contentType.lowercase(Locale.US)
+            val allowedCt = lowerCt.contains("javascript") ||
+                lowerCt.contains("css") ||
+                lowerCt.contains("image/") ||
+                lowerCt.contains("font/") ||
+                lowerCt.contains("json") ||
+                lowerCt.contains("text/plain")
+            if (!allowedCt) return
             try {
                 val tmp = File(cacheDir, f.name + ".tmp")
                 tmp.writeBytes(bytes)
@@ -610,10 +1108,41 @@ object ParentRemoteTunnel {
                     f.writeBytes(bytes)
                     tmp.delete()
                 }
+                trimFallbackCacheLocked()
             } catch (_: Exception) { }
         }
 
-        private fun writeHttp(sock: Socket, status: Int, contentType: String, body: ByteArray, immutableCache: Boolean = false) {
+        private fun trimFallbackCacheLocked() {
+            val files = cacheDir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") } ?: return
+            val cutoff = System.currentTimeMillis() - 14L * 86_400_000L
+            var totalBytes = 0L
+            val alive = ArrayList<File>(files.size)
+            for (f in files) {
+                if (f.lastModified() in 1L until cutoff) {
+                    f.delete()
+                } else {
+                    totalBytes += f.length()
+                    alive.add(f)
+                }
+            }
+            val maxBytes = 24L * 1024L * 1024L
+            if (totalBytes <= maxBytes) return
+            alive.sortBy { it.lastModified() }
+            for (f in alive) {
+                if (totalBytes <= maxBytes) break
+                val len = f.length()
+                if (f.delete()) totalBytes -= len
+            }
+        }
+
+        private fun writeHttp(
+            sock: Socket,
+            status: Int,
+            contentType: String,
+            body: ByteArray,
+            immutableCache: Boolean = false,
+            cacheControlOverride: String? = null
+        ) {
             val reason = when (status) {
                 200 -> "OK"
                 204 -> "No Content"
@@ -625,7 +1154,7 @@ object ParentRemoteTunnel {
                 503 -> "Service Unavailable"
                 else -> "Status"
             }
-            val cacheHeader = if (immutableCache) "public, max-age=31536000, immutable" else "no-store"
+            val cacheHeader = cacheControlOverride ?: if (immutableCache) "public, max-age=31536000, immutable" else "no-store"
             val hdr = "HTTP/1.1 $status $reason\r\n" +
                 "Content-Type: ${contentType.ifBlank { "application/octet-stream" }}\r\n" +
                 "Content-Length: ${body.size}\r\n" +

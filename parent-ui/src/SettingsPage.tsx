@@ -1,7 +1,7 @@
 import { t } from '@/i18n';
 import { useEffect, useSyncExternalStore } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api } from './api';
+import { api, pollInterval } from './api';
 import type { PageId, SectionId } from './app-route';
 import ChildrenPanel from './ChildrenPanel';
 import DeviceActionRows from './components/device/DeviceActionRows';
@@ -66,7 +66,7 @@ export function SettingsPage({ section, go, onOpenRemote, sessionId, state, devi
     queryKey: ['device', sessionId],
     queryFn: () => api('/api/device'),
     initialData: device,
-    refetchInterval: 5000,
+    refetchInterval: pollInterval(5000, 30000),
     enabled: !active,
   });
 

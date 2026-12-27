@@ -5,6 +5,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { api } from '@/api';
+import { useSaveOnLeave } from '@/hooks/use-save-on-leave';
 import type { SaveState } from '@/components/ui/save-status';
 import { normalizeRules, ruleSchema, type Rules } from '@/schema';
 import { collectErrorMessages } from './RulePrimitives';
@@ -64,6 +65,9 @@ export function useRulesForm({
       if (JSON.stringify(form.getValues()) === JSON.stringify(body)) {
         form.reset(savedRules.current);
       }
+      client.setQueryData(['state', sessionId], (old: any) =>
+        old ? { ...old, config: r.config } : old,
+      );
       client.invalidateQueries({ queryKey: ['state', sessionId] });
       client.invalidateQueries({ queryKey: ['speech', sessionId] });
       client.invalidateQueries({ queryKey: ['bank-meta', sessionId] });
@@ -75,6 +79,16 @@ export function useRulesForm({
   });
 
   const watchedSignature = JSON.stringify(c);
+  // 正在保存的如果就是当前这份，不重复提交；保存途中又改过的，离开时要再补一次
+  const saving = save.isPending && JSON.stringify(save.variables) === watchedSignature;
+  useSaveOnLeave(
+    !!state?.config && form.formState.isDirty && !switchingChild && !saving && failedSignature.current !== watchedSignature
+      && (() => {
+        const values = form.getValues();
+        if (ruleSchema.safeParse(values).success) save.mutate(values);
+      }),
+    { sessionId, id: activeChildId },
+  );
   useEffect(() => {
     if (!state?.config || !form.formState.isDirty || save.isPending || switchingChild) return;
     if (failedSignature.current === watchedSignature) return;

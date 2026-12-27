@@ -35,6 +35,7 @@ export const fieldLabels: Record<string, string> = {
   get restEnabled() { return t('rules.t046'); },
   get trafficAssistEnabled() { return t('rules.t047'); },
   get backgroundAnchorEnabled() { return t('rules.t048'); },
+  get lockScreenAudioEnabled() { return t('rules.lockScreenAudio'); },
   get blockSettingsDuringControl() { return t('rules.t049'); },
   get allDay() { return t('rules.t050'); },
   get childSelectLevel() { return t('rules.t051'); },
@@ -55,6 +56,7 @@ const errorNames: Record<string, string> = {
   get exemptWindows() { return t('rules.t056'); },
   get watchWhitelist() { return t('rules.t057'); },
   get restrictedApps() { return t('rules.appAccessLabel'); },
+  get appDailyLimits() { return t('rules.appDailyLimitTitle'); },
 };
 
 const localizeMessage = (message: string) =>

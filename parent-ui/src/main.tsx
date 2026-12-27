@@ -11,7 +11,7 @@ import { Field, FieldContent, FieldError, FieldGroup, FieldLabel } from '@/compo
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group';
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
-import { api, getHost, setHost, setToken, enablePreview } from './api';
+import { api, getHost, setHost, setToken, enablePreview, isRemoteRelayMode, pollInterval } from './api';
 import { forgetHostSession, getRememberPreference, getSavedTokenForHost, restoreInitialSession, saveHostSession, setRememberPreference } from './session-storage';
 import RemotePage from './RemotePage';
 import { AppSidebar, BottomNav, Header, navTitle, type DeviceLinkState } from './AppNav';
@@ -236,7 +236,7 @@ function Dashboard({ sessionId, logout, onSwitchHost }: { sessionId: number; log
   const [remoteOpen, setRemoteOpen] = useState(false), [switchingChild, setSwitchingChild] = useState(false);
   const handleSearchJump = (entry: SearchEntry) =>
     entry.progressTab ? goProgress(entry.progressTab) : go(entry.page, entry.sub, entry.anchor);
-  const state = useQuery({ queryKey: ['state', sessionId], queryFn: () => api('/api/state'), refetchInterval: 5000 });
+  const state = useQuery({ queryKey: ['state', sessionId], queryFn: () => api('/api/state'), refetchInterval: pollInterval(5000, 25000) });
   useEffect(() => { if (state.data?.config?.language) syncFromDevice(state.data.config.language); }, [state.data?.config?.language, syncFromDevice]);
   const today = state.data?.today;
   const answerRevision = typeof today?.answered === 'number' ? `${today.dayStart ?? ''}:${today.answered}` : undefined;
@@ -247,7 +247,27 @@ function Dashboard({ sessionId, logout, onSwitchHost }: { sessionId: number; log
     if (consumeUpgradeNotice(getHost(), device.data)) toast.success(t('app.t145'));
   }, [device.data?.versionCode, device.data?.runtimeCode, sessionId]);
   useParentRemoteRelaySync(sessionId, device.data);
-  const reviews = useQuery({ queryKey: ['reviews', sessionId], queryFn: () => api('/api/reviews'), refetchInterval: 15000 });
+  const reviews = useQuery({ queryKey: ['reviews', sessionId], queryFn: () => api('/api/reviews'), refetchInterval: pollInterval(15000, 60000) });
+  // 远程模式下接收设备端推送的状态变更事件，立刻失效相关查询，降频轮询下仍保持秒级同步
+  useEffect(() => {
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const onRemoteEvent = () => {
+      if (debounceTimer) return;
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        client.invalidateQueries({ queryKey: ['state', sessionId] });
+        client.invalidateQueries({ queryKey: ['device', sessionId] });
+        client.invalidateQueries({ queryKey: ['reviews', sessionId] });
+        client.invalidateQueries({ queryKey: ['dictation', sessionId] });
+        client.invalidateQueries({ queryKey: ['tv-remote-status'] });
+      }, 300);
+    };
+    window.addEventListener('sotv-remote-event', onRemoteEvent);
+    return () => {
+      window.removeEventListener('sotv-remote-event', onRemoteEvent);
+      if (debounceTimer) clearTimeout(debounceTimer);
+    };
+  }, [sessionId]);
   const pending = reviews.data?.items?.length || 0;
   const installingNow = !!updateSnapshot.data && (updateSnapshot.data.installState === 'downloading' || updateSnapshot.data.installState === 'installing') && Date.now() - updateSnapshot.dataUpdatedAt < 120000;
   const offline = !!state.error;
@@ -263,6 +283,7 @@ function Dashboard({ sessionId, logout, onSwitchHost }: { sessionId: number; log
     if (!device.data || device.data.localOnly || updateChecked.current) return;
     updateChecked.current = true;
     let stop = false, tries = 0, idleMisses = 0;
+    const maxTries = isRemoteRelayMode() ? 25 : 90;
     api('/api/update/check', 'POST', {}).catch(() => {});
     const timer = setInterval(async () => {
       tries++;
@@ -277,8 +298,8 @@ function Dashboard({ sessionId, logout, onSwitchHost }: { sessionId: number; log
           if (u.installState !== 'downloading' && ++idleMisses >= 2) { clearInterval(timer); return; }
         }
       } catch {}
-      if (tries >= 90) clearInterval(timer);
-    }, 2500);
+      if (tries >= maxTries) clearInterval(timer);
+    }, pollInterval(2500, 8000));
     return () => { stop = true; clearInterval(timer); };
   }, [device.data?.localOnly, !!device.data, go, sessionId]);
   const link: DeviceLinkState = connected ? 'online' : reconnecting ? 'reconnecting' : 'offline';

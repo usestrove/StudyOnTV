@@ -1,3 +1,5 @@
+import { exportFile, type ExportFileResult } from './lib/file-export';
+import { isRemoteRelayMode, pollInterval } from './lib/remote-poll';
 import {
   SESSION_STORAGE_KEY,
   forgetHostSession,
@@ -5,7 +7,7 @@ import {
   saveHostSession,
 } from './session-storage';
 
-export { SESSION_STORAGE_KEY };
+export { SESSION_STORAGE_KEY, isRemoteRelayMode, pollInterval };
 
 let previewMode = false;
 export function enablePreview() {
@@ -68,6 +70,9 @@ export function setToken(value: string, persist?: boolean) {
   }
 }
 
+/** 是否仍在登录状态；开发预览没有真正的登录。 */
+export const hasSession = () => previewMode || !!token;
+
 export function resolveMediaUrl(src: string): string {
   if (!src) return '';
   if (src.startsWith('/api/media/')) {
@@ -90,6 +95,7 @@ const BULK_IO_TIMEOUT = 60000;
 const AI_GENERATE_TIMEOUT = 195000;
 const WEBHOOK_TEST_TIMEOUT = 30000;
 const LAN_TIMEOUT = 10000;
+const REMOTE_TIMEOUT = 15000;
 
 export function isAiPath(path: string) {
   return path.startsWith('/api/grading/') || path === '/api/questions/generate';
@@ -100,7 +106,7 @@ export function defaultTimeout(path: string, method = 'GET') {
   if (path === '/api/daily-report/test') return WEBHOOK_TEST_TIMEOUT;
   if (path.startsWith('/api/grading/') || path.startsWith('/api/backup')) return AI_GRADING_TIMEOUT;
   if (path === '/api/peers/sync' || (path === '/api/questions' && method.toUpperCase() === 'POST')) return BULK_IO_TIMEOUT;
-  return LAN_TIMEOUT;
+  return isRemoteRelayMode() ? REMOTE_TIMEOUT : LAN_TIMEOUT;
 }
 
 export async function api(
@@ -155,7 +161,7 @@ export async function api(
   }
 }
 
-export async function downloadLogs() {
+export async function downloadLogs(): Promise<ExportFileResult> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), LAN_TIMEOUT * 3);
   try {
@@ -172,14 +178,7 @@ export async function downloadLogs() {
     const name =
       (response.headers.get('content-disposition') || '').match(/filename="?([^";]+)"?/)?.[1] ||
       'studyontv-logs.zip';
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = name;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 3000);
+    return await exportFile({ filename: name, mimeType: 'application/zip', blob });
   } catch (error: any) {
     if (error?.name === 'AbortError') throw new Error('导出超时，请确认处于同一 WiFi');
     throw error;

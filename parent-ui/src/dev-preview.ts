@@ -1,5 +1,6 @@
 import {defaults} from './schema';
 import {builtinProviders} from './ai-providers';
+import {handlePreviewDictation} from './lib/dictation';
 import math from '../../data/banks/math-100.json';
 
 let configsByChild:Record<string,any>={'':{...defaults,autoRead:true,readScope:'questionOptions',quizBanks:['二年级数学','语文古诗'],version:1},c2:{...defaults,autoRead:false,readScope:'question',quizBanks:['英语词汇'],version:1}};
@@ -19,7 +20,7 @@ let device:any={name:'客厅电视 · 开发预览',flavor:'tv',version:'0.6.10'
   brandTip:'小米电视：设置 → 应用 → 应用管理 → 题了个题 → 自启动，开启；省电策略设为「无限制」'}};
 let grading:any={mode:'manual',passScore:60,provider:'deepseek',endpoint:'https://api.deepseek.com/v1',model:'deepseek-flash',vision:false,temperature:0,hasKey:false,providers:builtinProviders};
 let integration:any={enabled:false,read:true,control:false,hasToken:false};
-let remoteRelay:any={localOnly:false,enabled:false,relayUrl:'ws://101.37.170.1:8443/ws',defaultRelayUrl:'ws://101.37.170.1:8443/ws',pairCode:'',status:'disabled',connectedAt:0,lastError:'',onlineParents:0};
+let remoteRelay:any={localOnly:false,enabled:false,relayUrl:'wss://relay.example.com/ws',defaultRelayUrl:'wss://relay.example.com/ws',pairCode:'',status:'disabled',connectedAt:0,lastError:'',onlineParents:0};
 let dailyReport:any={enabled:false,channel:'auto',detectedChannel:'',hasUrl:false,urlHint:'',hasSecret:false,hour:21,minute:0,skipIfIdle:false,status:{}};
 let speech:any={mode:'system',autoRead:false,readLanguage:'',readScope:'question',azureKeySet:false,aliyunSecretSet:false};
 let children:any[]=[{id:'',name:'孩子1',createdAt:Date.now()-86400000,active:true},{id:'c2',name:'小红',createdAt:Date.now(),active:false}];
@@ -60,7 +61,7 @@ export async function previewApi(path:string,method:string,body:any){
  const study=computePreviewStudy();
  const activeChild=children.find(c=>c.active)?.id||'';
  const config=activeConfig(activeChild);
- if(route==='/api/state')return structuredClone({config,learning,study,today:{answered:study.todayAnswered},questions:questions.length,repetition:{studied:8,due:study.dueCount},children,activeChild,speech:{autoRead:!!config.autoRead,readScope:config.readScope||'question'}});
+ if(route==='/api/state')return structuredClone({config,learning,study,today:{answered:study.todayAnswered},questions:questions.length,repetition:{studied:8,due:study.dueCount},children,activeChild,speech:{autoRead:!!config.autoRead,readScope:config.readScope||'question'},appUsageToday:Object.fromEntries(Object.keys(config.appDailyLimits||{}).map((k,i)=>[k,(i+1)*360]))});
  if(route==='/api/apps')return{items:[
   {package:'com.android.systemui.screensaver',name:'系统屏保'},
   {package:'com.example.onlineclass',name:'网课 · 数学同步'},
@@ -80,6 +81,7 @@ export async function previewApi(path:string,method:string,body:any){
   if(!message)throw new Error('请输入提醒内容');
   return{ok:true,shownVia:'overlay',message,durationSeconds:Math.min(120,Math.max(5,Number(body?.durationSeconds)||15)),speak:!!body?.speak};
  }
+ const dictRes=handlePreviewDictation(route,method,body);if(dictRes)return dictRes;
  if(route==='/api/remote'){
   if(body.action==='credit'){learning.remainingSeconds=Math.max(0,learning.remainingSeconds+body.minutes*60);learning.todayLimitMinutes=(learning.todayLimitMinutes??config.dailyMinutes)+body.minutes;return structuredClone({learning});}
   learning.override=body.action==='cancel'?null:{mode:body.action,untilShutdown:body.untilShutdown===true,remainingSeconds:body.untilShutdown?-1:(body.minutes||30)*60,at:Date.now()};

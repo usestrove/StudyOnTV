@@ -27,6 +27,8 @@ type Props = {
   onOpenLock: () => void;
   onOpenCredit: () => void;
   onOpenReminder: () => void;
+  onOpenDictation: () => void;
+  dictationActive?: boolean;
   onEnableQuickStudy: () => void;
   className?: string;
 };
@@ -45,12 +47,12 @@ function SummaryLine({ label, value, total }: { label: string; value: number; to
 }
 
 /** 卡片底部的常用操作。文字长短差别大的语言允许换行，不截断。 */
-function CardAction({ primary = false, ...props }: ComponentProps<typeof Button> & { primary?: boolean }) {
+function CardAction({ primary = false, className = '', ...props }: ComponentProps<typeof Button> & { primary?: boolean }) {
   return (
     <Button
       type="button"
       variant={primary ? 'default' : 'tonal'}
-      className="h-auto min-h-12 min-w-0 whitespace-normal px-3 py-2 text-[15px] leading-tight"
+      className={`h-auto min-h-12 min-w-0 whitespace-normal px-3 py-2 text-[15px] leading-tight ${className}`}
       {...props}
     />
   );
@@ -78,6 +80,8 @@ export default function RemoteSummaryCard({
   onOpenLock,
   onOpenCredit,
   onOpenReminder,
+  onOpenDictation,
+  dictationActive = false,
   onEnableQuickStudy,
   className = '',
 }: Props) {
@@ -119,7 +123,7 @@ export default function RemoteSummaryCard({
             </TimeDial>
             <dl className="grid w-full min-w-0 grid-cols-3 gap-3 sm:flex-1 sm:grid-cols-1 sm:gap-0 sm:divide-y sm:divide-border/60">
               <SummaryLine label={t('remote.t030')} value={Math.round(used)} total={limit !== null ? t('remote.t031', { p1: limit }) : t('grading.t002')} />
-              <SummaryLine label={t('remote.t032')} value={learning.roundsDoneToday || 0} total={`/${config?.roundsPerDay || 0}${t('records.t094')}`} />
+              <SummaryLine label={t('remote.t032')} value={learning.roundsDoneToday || 0} total={config?.roundsLimitEnabled === false ? t('records.t094') : `/${config?.roundsPerDay || 0}${t('records.t094')}`} />
               <SummaryLine label={t('remote.t033')} value={learning.extraPool || 0} total={t('common.t009')} />
             </dl>
           </div>
@@ -129,15 +133,18 @@ export default function RemoteSummaryCard({
               {t('remote.t034')}
             </Button>
           )}
-          <div className={`grid grid-cols-2 gap-2.5 border-t border-border/60 pt-5 ${mode ? '' : 'sm:grid-cols-4'}`}>
+          <div className={`grid grid-cols-2 gap-2.5 border-t border-border/60 pt-5 ${mode ? '' : 'sm:grid-cols-5'}`}>
             {!mode && (
               <>
-                <CardAction primary={blocked} disabled={pending} onClick={onOpenUnlock}>{t('remote.t003')}</CardAction>
+                <CardAction primary={blocked && !dictationActive} disabled={pending} onClick={onOpenUnlock}>{t('remote.t003')}</CardAction>
                 <CardAction disabled={pending} onClick={onOpenLock}>{t('remote.t002')}</CardAction>
+                <CardAction disabled={pending} onClick={onOpenCredit}>{t('remote.t035')}</CardAction>
               </>
             )}
-            <CardAction disabled={pending} onClick={onOpenCredit}>{t('remote.t035')}</CardAction>
             <CardAction onClick={onOpenReminder}>{t('v4.actionRemind')}</CardAction>
+            <CardAction primary={dictationActive} className={mode ? '' : 'col-span-2 sm:col-span-1'} onClick={onOpenDictation}>
+              {t('dictation.actionBtn')}
+            </CardAction>
           </div>
         </div>
       ) : (

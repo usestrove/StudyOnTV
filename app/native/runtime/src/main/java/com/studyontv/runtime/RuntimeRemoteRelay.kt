@@ -22,15 +22,31 @@ import java.util.concurrent.atomic.AtomicLong
  * EU 仅本地隐私版（localOnly = true）严格禁用且绝不外联。
  */
 object RuntimeRemoteRelay {
+    const val MAINTENANCE_MESSAGE = "正在维护中，请稍后再试。"
     private const val KV_KEY = "rt_secret_remote_relay"
     private const val HEARTBEAT_SEC = 30L
     private const val STALE_MS = 95_000L
     private const val PENDING_REQ_TTL_MS = 45_000L
+    private const val PARENT_SID_TTL_MS = 20L * 60L * 1000L
+    private const val EVENT_COALESCE_MS = 1_500L
+    private const val INTERNET_CHECK_TTL_MS = 20_000L
+    private val INTERNET_PROBE_URLS = listOf(
+        "https://connect.rom.miui.com/generate_204",
+        "https://www.baidu.com"
+    )
+
+    private enum class RelayFailureKind {
+        DEFINITE_SERVER,
+        POSSIBLE_UNREACHABLE,
+        OTHER
+    }
 
     private data class RelayConfig(
         val enabled: Boolean,
         val relayUrl: String,
-        val keyBase64Url: String
+        val keyBase64Url: String,
+        val everConnected: Boolean = false,
+        val customUrl: Boolean? = null
     )
 
     private class PendingUpload(
@@ -46,6 +62,9 @@ object RuntimeRemoteRelay {
     }
 
     private val lock = Any()
+    private val internetCheckLock = Any()
+    @Volatile private var lastInternetCheckAt: Long = 0L
+    @Volatile private var lastInternetCheckOk: Boolean = false
     @Volatile private var bridge: HostBridge? = null
     @Volatile private var config: RelayConfig = RelayConfig(false, RemoteRelayCrypto.DEFAULT_RELAY_URL, "")
     @Volatile private var derived: RemoteRelayCrypto.DerivedKeys? = null
@@ -56,10 +75,13 @@ object RuntimeRemoteRelay {
     @Volatile private var connectedAt: Long = 0L
     @Volatile private var lastActivityAt: Long = 0L
     @Volatile private var onlineParents: Int = 0
+    @Volatile private var cachedUiHash: String? = null
 
     private val generation = AtomicLong(0L)
+    private val lastEventPushAt = AtomicLong(0L)
     private val backoffSec = AtomicInteger(2)
     private val pendingUploads = ConcurrentHashMap<String, PendingUpload>()
+    private val activeParentSids = ConcurrentHashMap<String, Long>()
 
     private var scheduler: ScheduledExecutorService? = null
     private var workerPool = Executors.newCachedThreadPool { r ->
@@ -81,12 +103,41 @@ object RuntimeRemoteRelay {
                     Thread(r, "sotv-relay-dispatch").apply { isDaemon = true }
                 }
             }
+            RelayEndpointConfig.loadCached(hostBridge)
             config = loadConfig(hostBridge)
+            if (!hostBridge.env.localOnly) {
+                workerPool.execute {
+                    if (RelayEndpointConfig.refresh(hostBridge, force = false)) {
+                        onEndpointRefreshed(hostBridge)
+                    }
+                }
+            }
             if (hostBridge.env.localOnly || !config.enabled || config.keyBase64Url.isEmpty()) {
-                disconnectLocked(if (hostBridge.env.localOnly) "disabled" else "disabled", "")
+                disconnectLocked("disabled", "")
                 return
             }
             connectLocked(resetBackoff = true)
+        }
+    }
+
+    private fun onEndpointRefreshed(hostBridge: HostBridge) {
+        synchronized(lock) {
+            if (bridge !== hostBridge || !config.enabled || hostBridge.env.localOnly) return
+            val target = RelayEndpointConfig.resolveTarget(config.relayUrl, config.customUrl)
+            if (!target.usingOfficial) return
+            if (target.maintenanceMessage != null) {
+                if (state != "error" || lastError != target.maintenanceMessage || activeWs != null) {
+                    connectLocked(resetBackoff = false)
+                }
+                return
+            }
+            if (target.relayUrl.isNotEmpty() && (activeWs == null || target.relayUrl != config.relayUrl)) {
+                if (target.relayUrl != config.relayUrl) {
+                    config = config.copy(relayUrl = target.relayUrl, customUrl = false)
+                    saveConfig(hostBridge, config)
+                }
+                connectLocked(resetBackoff = true)
+            }
         }
     }
 
@@ -123,11 +174,32 @@ object RuntimeRemoteRelay {
                 if (bridge == null) start(hostBridge)
                 val current = loadConfig(hostBridge)
                 val nextEnabled = if (body.has("enabled")) body.optBoolean("enabled", current.enabled) else current.enabled
-                val nextUrl = if (body.has("relayUrl")) {
+                val defaultRelay = RelayEndpointConfig.currentDefaultRelayUrl().ifEmpty {
+                    RelayEndpointConfig.refresh(hostBridge, force = true)
+                    RelayEndpointConfig.currentDefaultRelayUrl()
+                }
+                val nextCustomUrl: Boolean
+                val nextUrl: String
+                if (body.has("relayUrl")) {
                     val rawUrl = body.optString("relayUrl").trim()
-                    RemoteRelayCrypto.normalizeRelayUrl(rawUrl)
-                        ?: return RuntimeApiResponse(400, """{"error":"invalid_relay_url","message":"中继地址需以 ws:// 或 wss:// 开头"}""")
-                } else current.relayUrl
+                    if (rawUrl.isEmpty()) {
+                        nextUrl = defaultRelay
+                        nextCustomUrl = false
+                    } else {
+                        val norm = RemoteRelayCrypto.normalizeRelayUrl(rawUrl, defaultRelay)
+                            ?: return RuntimeApiResponse(400, """{"error":"invalid_relay_url","message":"中继地址需以 ws:// 或 wss:// 开头"}""")
+                        nextUrl = norm
+                        nextCustomUrl = !RelayEndpointConfig.isOfficialUrl(norm, customUrl = null)
+                    }
+                } else {
+                    val keepOfficial = RelayEndpointConfig.isOfficialUrl(current.relayUrl, current.customUrl)
+                    nextCustomUrl = !keepOfficial
+                    nextUrl = if (keepOfficial) defaultRelay.ifEmpty { current.relayUrl } else current.relayUrl
+                }
+                val inOfficialMaintenance = !nextCustomUrl && RelayEndpointConfig.current()?.maintenance == true
+                if (nextEnabled && nextUrl.isEmpty() && !inOfficialMaintenance) {
+                    return RuntimeApiResponse(400, """{"error":"relay_url_required","message":"未配置中继服务器地址"}""")
+                }
                 val resetKey = body.optBoolean("resetKey", false)
                 val nextKey = when {
                     resetKey -> RemoteRelayCrypto.generateKeyBase64Url()
@@ -135,7 +207,8 @@ object RuntimeRemoteRelay {
                     nextEnabled -> RemoteRelayCrypto.generateKeyBase64Url()
                     else -> ""
                 }
-                val updated = RelayConfig(nextEnabled, nextUrl, nextKey)
+                val keepEverConnected = current.everConnected && !resetKey && (nextUrl == current.relayUrl || !nextCustomUrl)
+                val updated = RelayConfig(nextEnabled, nextUrl, nextKey, keepEverConnected, nextCustomUrl)
                 saveConfig(hostBridge, updated)
                 config = updated
                 val respBody = statusJson(hostBridge).toString()
@@ -182,14 +255,22 @@ object RuntimeRemoteRelay {
     private fun statusJson(hostBridge: HostBridge): JSONObject {
         val localOnly = hostBridge.env.localOnly
         val cfg = config
+        val target = RelayEndpointConfig.resolveTarget(cfg.relayUrl, cfg.customUrl)
+        val defaultUrl = RelayEndpointConfig.currentDefaultRelayUrl()
+        val displayUrl = if (target.usingOfficial) defaultUrl else target.relayUrl
         val pairCode = if (!localOnly && cfg.enabled && cfg.keyBase64Url.isNotEmpty()) {
-            RemoteRelayCrypto.formatPairCode(cfg.keyBase64Url, cfg.relayUrl)
+            if (target.usingOfficial) {
+                "${RemoteRelayCrypto.PAIR_PREFIX}${cfg.keyBase64Url}"
+            } else if (target.relayUrl.isNotEmpty()) {
+                RemoteRelayCrypto.formatPairCode(cfg.keyBase64Url, target.relayUrl, defaultUrl)
+            } else ""
         } else ""
         return JSONObject()
             .put("localOnly", localOnly)
             .put("enabled", !localOnly && cfg.enabled)
-            .put("relayUrl", cfg.relayUrl)
-            .put("defaultRelayUrl", RemoteRelayCrypto.DEFAULT_RELAY_URL)
+            .put("relayUrl", displayUrl)
+            .put("defaultRelayUrl", defaultUrl)
+            .put("maintenance", !localOnly && target.maintenanceMessage != null)
             .put("pairCode", pairCode)
             .put("status", if (localOnly) "disabled" else state)
             .put("connectedAt", connectedAt)
@@ -198,17 +279,24 @@ object RuntimeRemoteRelay {
     }
 
     private fun loadConfig(hostBridge: HostBridge): RelayConfig {
+        val defaultUrl = RelayEndpointConfig.currentDefaultRelayUrl()
         val raw = hostBridge.kvGet(KV_KEY, childScoped = false)
-        if (raw.isBlank()) return RelayConfig(false, RemoteRelayCrypto.DEFAULT_RELAY_URL, "")
+        if (raw.isBlank()) return RelayConfig(false, defaultUrl, "", customUrl = false)
         return try {
             val obj = JSONObject(raw)
             val enabled = obj.optBoolean("enabled", false)
-            val url = RemoteRelayCrypto.normalizeRelayUrl(obj.optString("relayUrl")) ?: RemoteRelayCrypto.DEFAULT_RELAY_URL
+            val customUrl: Boolean? = if (obj.has("customUrl")) obj.optBoolean("customUrl", false) else null
+            val storedUrl = RemoteRelayCrypto.normalizeRelayUrl(obj.optString("relayUrl"), defaultRelayUrl = "").orEmpty()
+            val effectiveUrl = if (RelayEndpointConfig.isOfficialUrl(storedUrl, customUrl)) {
+                defaultUrl.ifEmpty { storedUrl }
+            } else storedUrl
             val key = obj.optString("key").trim()
             val validKey = if (RemoteRelayCrypto.decodeBase64Url(key)?.size == 32) key else ""
-            RelayConfig(enabled && validKey.isNotEmpty(), url, validKey)
+            val everConnected = obj.optBoolean("everConnected", false)
+            val canStayEnabled = validKey.isNotEmpty() && (effectiveUrl.isNotEmpty() || RelayEndpointConfig.isOfficialUrl(storedUrl, customUrl))
+            RelayConfig(enabled && canStayEnabled, effectiveUrl, validKey, everConnected && validKey.isNotEmpty(), customUrl)
         } catch (_: Exception) {
-            RelayConfig(false, RemoteRelayCrypto.DEFAULT_RELAY_URL, "")
+            RelayConfig(false, defaultUrl, "", customUrl = false)
         }
     }
 
@@ -217,8 +305,9 @@ object RuntimeRemoteRelay {
             .put("enabled", cfg.enabled)
             .put("relayUrl", cfg.relayUrl)
             .put("key", cfg.keyBase64Url)
-            .toString()
-        hostBridge.kvSet(KV_KEY, json, childScoped = false)
+            .put("everConnected", cfg.everConnected)
+        if (cfg.customUrl != null) json.put("customUrl", cfg.customUrl)
+        hostBridge.kvSet(KV_KEY, json.toString(), childScoped = false)
     }
 
     private fun disconnectLocked(newState: String, errorMsg: String) {
@@ -236,6 +325,7 @@ object RuntimeRemoteRelay {
         connectedAt = 0L
         onlineParents = 0
         pendingUploads.clear()
+        activeParentSids.clear()
         try { old?.close(1000, "stop") } catch (_: Exception) { }
     }
 
@@ -244,7 +334,7 @@ object RuntimeRemoteRelay {
         if (hostBridge.env.localOnly || !config.enabled) return
         val rawKey = RemoteRelayCrypto.decodeBase64Url(config.keyBase64Url) ?: return
         if (rawKey.size != 32) return
-        val keys = RemoteRelayCrypto.deriveKeys(rawKey)
+        val target = RelayEndpointConfig.resolveTarget(config.relayUrl, config.customUrl)
         val gen = generation.incrementAndGet()
         reconnectTask?.cancel(false)
         reconnectTask = null
@@ -253,14 +343,32 @@ object RuntimeRemoteRelay {
         try { activeWs?.close(1000, "reconnect") } catch (_: Exception) { }
         activeWs = null
         activeLinkKey = null
-        derived = keys
-        state = "connecting"
-        lastError = ""
         connectedAt = 0L
         onlineParents = 0
+        activeParentSids.clear()
+        if (target.maintenanceMessage != null || target.relayUrl.isEmpty()) {
+            state = "error"
+            lastError = target.maintenanceMessage ?: MAINTENANCE_MESSAGE
+            if (target.usingOfficial && !workerPool.isShutdown) {
+                workerPool.execute {
+                    if (RelayEndpointConfig.refresh(hostBridge, force = true)) {
+                        onEndpointRefreshed(hostBridge)
+                    }
+                }
+            }
+            scheduleReconnectLocked(gen, minDelaySec = 60L)
+            return
+        }
+        val keys = RemoteRelayCrypto.deriveKeys(rawKey)
+        val preserveMaintenance = !resetBackoff && state == "error" && lastError == MAINTENANCE_MESSAGE
+        derived = keys
+        if (!preserveMaintenance) {
+            state = "connecting"
+            lastError = ""
+        }
         if (resetBackoff) backoffSec.set(2)
 
-        val relayUrl = config.relayUrl
+        val relayUrl = target.relayUrl
         val ecdh = RemoteRelayCrypto.EphemeralEcdh()
         val wsReady = java.util.concurrent.CountDownLatch(1)
         val listener = object : HostWebSocketListener {
@@ -298,9 +406,7 @@ object RuntimeRemoteRelay {
         val ws = hostBridge.openWebSocket(relayUrl, "{}", listener)
         if (ws == null) {
             wsReady.countDown()
-            state = "error"
-            lastError = "无法建立连接"
-            scheduleReconnectLocked(gen)
+            onSocketLost(gen, "无法连接中继服务器")
             return
         }
         activeWs = ws
@@ -330,7 +436,75 @@ object RuntimeRemoteRelay {
         }
     }
 
+    private fun classifyRelayFailure(errorMsg: String): RelayFailureKind {
+        val m = errorMsg.trim().lowercase(Locale.US)
+        if (m.isEmpty()) return RelayFailureKind.OTHER
+        if (m.contains("local_only") || m.contains("仅本地隐私版") || m.contains("新会话接管")) {
+            return RelayFailureKind.OTHER
+        }
+        if (m.contains("econnrefused") ||
+            m.contains("connection refused") ||
+            m.contains("ws handshake failed") ||
+            m.contains("ws upgrade failed") ||
+            m.contains("handshake eof") ||
+            m.contains("header eof") ||
+            m.contains(" 502") ||
+            m.contains(" 503") ||
+            m.contains(" 504")
+        ) {
+            return RelayFailureKind.DEFINITE_SERVER
+        }
+        if (m.contains("timed out") ||
+            m.contains("timeout") ||
+            m.contains("连接超时") ||
+            m.contains("failed to connect") ||
+            m.contains("unable to connect") ||
+            m.contains("无法连接中继服务器") ||
+            m.contains("ehostunreach") ||
+            m.contains("enetunreach") ||
+            m.contains("no route to host") ||
+            m.contains("econnreset") ||
+            m.contains("connection reset") ||
+            m.contains("broken pipe") ||
+            m.contains("connectexception") ||
+            m.contains("sockettimeoutexception")
+        ) {
+            return RelayFailureKind.POSSIBLE_UNREACHABLE
+        }
+        return RelayFailureKind.OTHER
+    }
+
+    private fun checkGeneralInternet(hostBridge: HostBridge): Boolean {
+        if (hostBridge.env.localOnly) return false
+        val now = System.currentTimeMillis()
+        if (now - lastInternetCheckAt < INTERNET_CHECK_TTL_MS) return lastInternetCheckOk
+        synchronized(internetCheckLock) {
+            val freshNow = System.currentTimeMillis()
+            if (freshNow - lastInternetCheckAt < INTERNET_CHECK_TTL_MS) return lastInternetCheckOk
+            var reachable = false
+            for (url in INTERNET_PROBE_URLS) {
+                val raw = try {
+                    val req = JSONObject()
+                        .put("method", "HEAD")
+                        .put("url", url)
+                        .put("timeoutMs", 1_800)
+                        .toString()
+                    hostBridge.httpRequest(req)
+                } catch (_: Exception) { "" }
+                val status = try { JSONObject(raw).optInt("status", 0) } catch (_: Exception) { 0 }
+                if (status in 200..499) {
+                    reachable = true
+                    break
+                }
+            }
+            lastInternetCheckAt = System.currentTimeMillis()
+            lastInternetCheckOk = reachable
+            return reachable
+        }
+    }
+
     private fun onSocketLost(gen: Long, reason: String) {
+        var needInternetCheck: HostBridge? = null
         synchronized(lock) {
             if (generation.get() != gen) return
             heartbeatTask?.cancel(false)
@@ -339,20 +513,69 @@ object RuntimeRemoteRelay {
             activeWs = null
             connectedAt = 0L
             onlineParents = 0
-            if (!config.enabled || bridge == null || bridge?.env?.localOnly == true) {
+            activeParentSids.clear()
+            val hostBridge = bridge
+            if (!config.enabled || hostBridge == null || hostBridge.env.localOnly) {
                 state = "disabled"
                 lastError = ""
                 return
             }
-            state = "reconnecting"
-            lastError = reason
+            val kind = if (config.everConnected) classifyRelayFailure(reason) else RelayFailureKind.OTHER
+            when (kind) {
+                RelayFailureKind.DEFINITE_SERVER -> {
+                    state = "error"
+                    lastError = MAINTENANCE_MESSAGE
+                }
+                RelayFailureKind.POSSIBLE_UNREACHABLE -> {
+                    if (state != "error" || lastError != MAINTENANCE_MESSAGE) {
+                        state = "reconnecting"
+                        lastError = reason
+                    }
+                    needInternetCheck = hostBridge
+                }
+                RelayFailureKind.OTHER -> {
+                    if (state != "error" || lastError != MAINTENANCE_MESSAGE) {
+                        state = "reconnecting"
+                        lastError = reason
+                    }
+                }
+            }
             scheduleReconnectLocked(gen)
+        }
+        val currentBridge = bridge
+        if (currentBridge != null && !currentBridge.env.localOnly && !workerPool.isShutdown &&
+            RelayEndpointConfig.isOfficialUrl(config.relayUrl, config.customUrl)
+        ) {
+            workerPool.execute {
+                if (RelayEndpointConfig.refresh(currentBridge, force = true)) {
+                    onEndpointRefreshed(currentBridge)
+                }
+            }
+        }
+        val checkBridge = needInternetCheck
+        if (checkBridge != null && !workerPool.isShutdown) {
+            workerPool.execute {
+                if (checkGeneralInternet(checkBridge)) {
+                    synchronized(lock) {
+                        if (generation.get() == gen && config.enabled && config.everConnected && connectedAt == 0L) {
+                            state = "error"
+                            lastError = MAINTENANCE_MESSAGE
+                        }
+                    }
+                }
+            }
         }
     }
 
-    private fun scheduleReconnectLocked(expectedGen: Long) {
+    private fun scheduleReconnectLocked(expectedGen: Long, minDelaySec: Long = 0L) {
         reconnectTask?.cancel(false)
-        val delay = backoffSec.getAndUpdate { cur -> (cur * 2).coerceAtMost(30) }.toLong()
+        // Android 5/6 (API 21-23) 不存在 java.util.function.IntUnaryOperator，禁止用 AtomicInteger.getAndUpdate
+        var cur = backoffSec.get()
+        while (!backoffSec.compareAndSet(cur, (cur * 2).coerceAtMost(30))) {
+            cur = backoffSec.get()
+        }
+        val computed = cur.toLong()
+        val delay = if (minDelaySec > computed) minDelaySec else computed
         reconnectTask = scheduler?.schedule({
             synchronized(lock) {
                 if (generation.get() == expectedGen && config.enabled && bridge?.env?.localOnly == false) {
@@ -381,11 +604,18 @@ object RuntimeRemoteRelay {
                 lastError = ""
                 connectedAt = System.currentTimeMillis()
                 onlineParents = env.optInt("parents", 0).coerceAtLeast(0)
+                synchronized(lock) {
+                    if (!config.everConnected) {
+                        config = config.copy(everConnected = true)
+                        bridge?.let { saveConfig(it, config) }
+                    }
+                }
                 bridge?.log("info", "RemoteRelay", "connected to ${config.relayUrl}")
             }
             "peer" -> {
                 val online = env.optBoolean("online", false)
                 onlineParents = (onlineParents + if (online) 1 else -1).coerceAtLeast(0)
+                if (onlineParents == 0) activeParentSids.clear()
             }
             "err" -> {
                 val code = env.optString("code", "relay_error")
@@ -396,6 +626,7 @@ object RuntimeRemoteRelay {
                 val sid = env.optString("sid").trim()
                 val cipher = env.optString("d")
                 if (sid.isEmpty() || cipher.isEmpty()) return
+                activeParentSids[sid] = System.currentTimeMillis()
                 val plain = RemoteRelayCrypto.decrypt(linkKey, keys.roomId, "s2c", cipher) ?: return
                 val inner = try { JSONObject(String(plain, Charsets.UTF_8)) } catch (_: Exception) { return }
                 workerPool.execute { dispatchInnerMessage(gen, keys, sid, inner) }
@@ -424,10 +655,12 @@ object RuntimeRemoteRelay {
                     .put("deviceId", hello.optString("id").ifBlank { hello.optString("deviceId") })
                     .put("name", hello.optString("name").ifBlank { hello.optString("deviceName") })
                     .put("version", hello.optString("version").ifBlank { hostBridge.env.versionName })
+                    .put("runtimeVersion", BuildConfig.RUNTIME_VERSION)
                     .put("isTv", hello.optBoolean("isTv", hostBridge.isTv()))
                     .put("questions", hello.optInt("questions", 0))
-                    .toString()
-                sendEncrypted(gen, keys, sid, pong.toByteArray(Charsets.UTF_8))
+                val uiHash = resolveLocalUiHash(hostBridge)
+                if (uiHash.isNotEmpty()) pong.put("uiHash", uiHash)
+                sendEncrypted(gen, keys, sid, pong.toString().toByteArray(Charsets.UTF_8))
             }
             "req" -> handleHttpTunnelRequest(gen, keys, sid, reqId, inner, hostBridge)
         }
@@ -457,14 +690,17 @@ object RuntimeRemoteRelay {
             rawBody = if (gz) RemoteRelayCrypto.gunzip(chunkBytes) ?: return else chunkBytes
         } else {
             val key = "$sid:$reqId"
-            val upload = pendingUploads.computeIfAbsent(key) {
-                PendingUpload(
+            // Android 5/6 (API 21-23) 不存在 java.util.function.Function，用 putIfAbsent 替代 computeIfAbsent
+            var upload = pendingUploads[key]
+            if (upload == null) {
+                val fresh = PendingUpload(
                     method = inner.optString("m", "POST").uppercase(Locale.US),
                     path = inner.optString("p", ""),
                     contentType = inner.optString("ct", ""),
                     gzipped = inner.optBoolean("gz", false),
                     totalChunks = total
                 )
+                upload = pendingUploads.putIfAbsent(key, fresh) ?: fresh
             }
             if (idx !in 0 until upload.totalChunks) return
             val completeBytes: ByteArray? = synchronized(upload) {
@@ -492,6 +728,73 @@ object RuntimeRemoteRelay {
 
         val (status, respCt, respBytes) = executeLocalHttp(hostBridge, method, path, contentType, rawBody)
         sendChunkedResponse(gen, keys, sid, reqId, status, respCt, respBytes)
+        if (status in 200..299 && (method == "POST" || method == "PUT" || method == "DELETE") &&
+            path.startsWith("/api/") && activeParentSids.size > 1
+        ) {
+            notifyStateChanged("api", excludeSid = sid)
+        }
+    }
+
+    /** 是否有在线家长端正在连接远程面板，无连接时门禁 tick 零开销跳过事件推送。 */
+    fun hasActiveParents(): Boolean =
+        onlineParents > 0 && activeParentSids.isNotEmpty() && activeWs != null && activeLinkKey != null
+
+    /** 向当前已连接的远程家长端推送轻量状态变更事件（约 80 字节，1.5s 合并限频），让前端降频轮询下仍秒级同步。 */
+    fun notifyStateChanged(reason: String, excludeSid: String = "") {
+        if (!hasActiveParents()) return
+        val now = System.currentTimeMillis()
+        // Android 5/6 (API 21-23) 禁止 java.util.function，使用 CAS 循环实现合并限频
+        while (true) {
+            val prev = lastEventPushAt.get()
+            if (now - prev < EVENT_COALESCE_MS) return
+            if (lastEventPushAt.compareAndSet(prev, now)) break
+        }
+        val gen = generation.get()
+        val keys = derived ?: return
+        val targets = ArrayList<String>()
+        val it = activeParentSids.entries.iterator()
+        while (it.hasNext()) {
+            val entry = it.next()
+            if (now - entry.value > PARENT_SID_TTL_MS) {
+                it.remove()
+            } else if (entry.key != excludeSid) {
+                targets.add(entry.key)
+            }
+        }
+        if (targets.isEmpty() || workerPool.isShutdown) return
+        val payload = JSONObject()
+            .put("k", "evt")
+            .put("type", "state_changed")
+            .put("reason", reason)
+            .put("ts", now)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        workerPool.execute {
+            for (targetSid in targets) {
+                sendEncrypted(gen, keys, targetSid, payload)
+            }
+        }
+    }
+
+    private fun resolveLocalUiHash(hostBridge: HostBridge): String {
+        cachedUiHash?.let { return it }
+        return try {
+            val port = try { JSONObject(hostBridge.deviceSnapshotJson()).optInt("localPort", 8099) } catch (_: Exception) { 8099 }
+            val raw = hostBridge.httpRequest(
+                JSONObject()
+                    .put("method", "GET")
+                    .put("url", "http://127.0.0.1:$port/admin/index.html")
+                    .put("timeoutMs", 2_000)
+                    .toString()
+            )
+            val body = JSONObject(raw).optString("body")
+            val m = Regex("/admin/assets/index-([A-Za-z0-9_-]{6,20})\\.js").find(body)
+            val hash = m?.groupValues?.getOrNull(1).orEmpty()
+            if (hash.isNotEmpty()) cachedUiHash = hash
+            hash
+        } catch (_: Exception) {
+            ""
+        }
     }
 
     fun sanitizeTunnelPath(rawPath: String): String? {

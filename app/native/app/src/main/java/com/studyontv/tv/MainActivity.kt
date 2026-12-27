@@ -16,6 +16,7 @@ import android.webkit.WebView
 import java.io.File
 
 open class MainActivity : Activity() {
+    private val osShell by lazy { OsActivityShell(if (this is GateActivity) "gate" else "main", this) }
     protected var web: WebView? = null
     private var webReleased = false
     private var webLoadRetries = 0
@@ -23,6 +24,7 @@ open class MainActivity : Activity() {
     private var pendingCameraUri: Uri? = null
     private var page = "quiz"
     private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+    private val clearCameraChooserTask = Runnable { cameraChooserActive = false; GateService.refreshNow() }
     private val remote = RemoteKeys { startActivity(Intent(this, ParentActivity::class.java)) }
 
     private fun handleWatchdogRevive(intent: Intent?): Boolean {
@@ -51,14 +53,15 @@ open class MainActivity : Activity() {
         // 进程被杀 / 升级后先恢复上次遗留的媒体流静音，避免电视一直无声（issue #116）。
         // 放在配置检查之前：即使还没完成设置，也不该让整机保持静音。
         MediaPause.recover(this)
+        if (handleWatchdogRevive(intent)) return
+        DeviceRuntime.ensure(this)
+        if (osShell.attach(savedInstanceState)) return
         if (!AdminAuth.configured(this)) {
             startActivity(Intent(this, ParentActivity::class.java)); finish(); return
         }
         if (!Prefs.onboarded(this)) {
             startActivity(Intent(this, OnboardingActivity::class.java)); finish(); return
         }
-        if (handleWatchdogRevive(intent)) return
-        DeviceRuntime.ensure(this)
         syncHideOverlayWindows()
         checkCrashReport()   // 检测上次崩溃标记，有则弹窗
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -219,16 +222,20 @@ open class MainActivity : Activity() {
         setContentView(created)
         created.requestFocus()
         webReleased = false
+        AnswerInput.deliverPending(created)
     }
 
+    override fun onStart() { super.onStart(); osShell.onStart() }
+
     override fun onStop() {
+        if (osShell.isActive) { osShell.onStop(); super.onStop(); return }
         super.onStop()
         MediaPause.release(this)
         SpeechReader.stop()
         // 正在等原生输入页（填空题）回传答案时不能销毁 WebView：
         // TvTextInputActivity / InputSupport 会把结果写回当前 WebView，destroy() 后 JS 上下文消失，
         // 重投全部落在死实例上，表现为「点确定回到题目还是空的」（#64 / #77 / #80 / #84）。
-        val awaitingInput = InputSupport.active || AnswerInput.active || cameraChooserActive
+        val awaitingInput = InputSupport.active || AnswerInput.active || AnswerInput.isSettling() || cameraChooserActive
         val current = web
         if (DeviceBridge.isTv(this) && current != null && !webReleased && !awaitingInput) {
             (current.parent as? android.view.ViewGroup)?.removeView(current)
@@ -241,6 +248,7 @@ open class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (osShell.isActive) { osShell.onNewIntent(intent); return }
         if (handleWatchdogRevive(intent)) return
         val reason = intent?.getStringExtra("reason")
         page = if (this is GateActivity && reason != null) gateLearningPage(reason) else "quiz"
@@ -252,35 +260,56 @@ open class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        if (osShell.isActive) { osShell.onPause(); super.onPause(); return }
         super.onPause()
         InlineVoiceInput.cancel()
         Updater.removeApkReadyListener(onApkReady)
+        // 切进本机家长面板等非输入页时先释放静音，避免 GateService 抢在 onStop 前触发 mute-without-gate 告警
+        if (!InputSupport.active && !AnswerInput.active && !cameraChooserActive) MediaPause.release(this)
         if (!webReleased) {
             web?.evaluateJavascript("window.SOTV_PAUSE&&SOTV_PAUSE()", null)
             web?.onPause()
         }
     }
 
-    /** Android 12+ 在受控答题期间自动隐藏抖音等第三方 TYPE_APPLICATION_OVERLAY 小窗（不影响无障碍覆盖层） */
+    /** Android 12+ 在独占全屏受控答题期间隐藏第三方悬浮小窗；分屏/小窗态下必须放行，避免把自家满屏锁屏悬浮层也遮掉 */
     private fun syncHideOverlayWindows() {
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) return
-        val shouldHide = try {
-            val cfg = DeviceRuntime.store.config()
-            cfg.optBoolean("supervisionEnabled", true) && !DeviceRuntime.learning.status().optBoolean("free")
-        } catch (_: Exception) {
-            this is GateActivity
+        val shouldHide = if (Foreground.isActivityMultiWindow(this)) {
+            false
+        } else {
+            try {
+                val cfg = DeviceRuntime.store.config()
+                cfg.optBoolean("supervisionEnabled", true) && !DeviceRuntime.learning.status().optBoolean("free")
+            } catch (_: Exception) {
+                this is GateActivity
+            }
         }
         try { window.setHideOverlayWindows(shouldHide) } catch (_: Exception) { }
     }
 
+    @Suppress("DEPRECATION")
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode)
+        if (osShell.isActive) { osShell.onMultiWindowModeChanged(isInMultiWindowMode); return }
+        syncHideOverlayWindows()
+        if (isInMultiWindowMode) MediaPause.release(this)
+        GateService.refreshNow()
+    }
+
     override fun onResume() {
         super.onResume()
+        if (osShell.isActive) { osShell.onResume(); return }
+        mainHandler.removeCallbacks(clearCameraChooserTask)
+        cameraChooserActive = false
         syncHideOverlayWindows()
         if (!webReleased) web?.onResume()
         // 前台重试一次遗留静音恢复（非前台时系统可能拦截音量写入）。
         MediaPause.recover(this)
         if (Prefs.onboarded(this)) GateService.ensureRunning(this, "app")
-        if (this is GateActivity && !DeviceRuntime.learning.status().optBoolean("free")) MediaPause.pause(this)
+        if (this is GateActivity && !Foreground.isActivityMultiWindow(this) && !DeviceRuntime.learning.status().optBoolean("free")) {
+            MediaPause.pause(this)
+        }
         if (webReleased) createWeb()
         if (this !is GateActivity) Updater.addApkReadyListener(onApkReady)
         checkUpdate()
@@ -303,6 +332,7 @@ open class MainActivity : Activity() {
             }
             return super.dispatchKeyEvent(event)
         }
+        if (osShell.isActive) return osShell.dispatchKeyEvent(event) ?: super.dispatchKeyEvent(event)
         if (DebugCaptureOverlay.handleRemoteKey(this, event)) return true
         // 手机 / 平板把方向键和回车交给网页输入框，仅拦截返回键给 window.TV.back()
         if (!DeviceBridge.isTv(this) && event.keyCode != KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(event)
@@ -361,8 +391,8 @@ open class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (osShell.isActive) { osShell.onActivityResult(requestCode, resultCode, data); super.onActivityResult(requestCode, resultCode, data); return }
         if (requestCode == REQ_MEDIA_CHOOSER) {
-            cameraChooserActive = false
             val cb = fileChooserCallback
             val camUri = pendingCameraUri
             fileChooserCallback = null
@@ -376,18 +406,29 @@ open class MainActivity : Activity() {
                 }
             } else null
             cb?.onReceiveValue(uris)
-            GateService.refreshNow()
+            // onActivityResult 早于 onResume 执行，等回到前台再释放保护态，防止门卫抢弹新窗口
+            mainHandler.removeCallbacks(clearCameraChooserTask)
+            mainHandler.postDelayed(clearCameraChooserTask, AnswerInput.ACTIVITY_RETURN_GRACE_MS)
             return
         }
         super.onActivityResult(requestCode, resultCode, data)
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        if (osShell.isActive) { osShell.onRequestPermissionsResult(requestCode, permissions, grantResults); super.onRequestPermissionsResult(requestCode, permissions, grantResults); return }
         if (InlineVoiceInput.onPermissionResult(this, requestCode, grantResults)) return
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (osShell.isActive && osShell.onBackPressed()) return
+        super.onBackPressed()
+    }
+
     override fun onDestroy() {
+        if (osShell.isActive) { osShell.onDestroy(); super.onDestroy(); return }
+        mainHandler.removeCallbacks(clearCameraChooserTask)
         cameraChooserActive = false
         fileChooserCallback?.onReceiveValue(null)
         fileChooserCallback = null

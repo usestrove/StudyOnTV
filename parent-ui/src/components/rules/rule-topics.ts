@@ -32,7 +32,9 @@ export const RULE_TOPICS: RuleTopic[] = [
     hint: () => t('v4.advancedAppGuard'),
     active: c => [
       ...when(c.appAccessMode && c.appAccessMode !== 'none', () => t('rules.appAccessLabel')),
+      ...when(Object.keys(c.appDailyLimits || {}).length > 0, () => t('rules.appDailyLimitTitle')),
       ...when(c.watchWhitelist?.length, () => t('rules.t057')),
+      ...when(c.lockScreenAudioEnabled, () => t('rules.lockScreenAudio')),
       ...when(c.forceFullscreenGate, () => t('rules.t128')),
     ],
   },

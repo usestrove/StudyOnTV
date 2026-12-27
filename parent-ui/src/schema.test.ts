@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {defaults,normalizeGradeSubjects,normalizeRules,normalizeTimePoints,ruleSchema,segments} from './schema.ts';
+import {defaults,normalizeAppDailyLimits,normalizeGradeSubjects,normalizeRules,normalizeTimePoints,ruleSchema,segments} from './schema.ts';
 import {questionOrderPatch,resolveQuestionOrderMode} from './components/rules/question-order.ts';
 assert.equal(ruleSchema.safeParse({...defaults,allDay:false,windowStart:'',windowEnd:''}).success,false);
 assert.equal(ruleSchema.safeParse({...defaults,allDay:false,windowStart:'18:30',windowEnd:'18:30'}).success,false);
@@ -49,6 +49,13 @@ assert.equal(ruleSchema.safeParse({...defaults,playMode:'count',dailyLimitEnable
 assert.equal(ruleSchema.safeParse({...defaults,restEnabled:true,restWatchMinutes:0}).success,false);
 assert.equal(ruleSchema.safeParse({...defaults,wrongReviewSeconds:301}).success,false);
 assert.equal(ruleSchema.safeParse({...defaults,fontScale:74}).success,false);
+// 旧配置里没有学习页颜色和样式，按默认绿色、细线留白读
+const oldColor={...defaults} as Record<string,unknown>;
+delete oldColor.learningColor;delete oldColor.learningStyle;
+assert.equal(ruleSchema.parse(oldColor).learningColor,'green');
+assert.equal(ruleSchema.parse(oldColor).learningStyle,'lines');
+assert.equal(ruleSchema.safeParse({...defaults,learningColor:'pink'}).success,false);
+assert.equal(ruleSchema.safeParse({...defaults,learningStyle:'neon'}).success,false);
 assert.equal(ruleSchema.safeParse({...defaults,learningContent:'video',educationalVideos:[]}).success,false);
 assert.equal(ruleSchema.safeParse({...defaults,learningContent:'video',educationalVideos:['https://example.test/video.mp4']}).success,true);
 assert.equal(ruleSchema.safeParse({...defaults,learningContent:'video',educationalVideos:['ftp://example.test/video.mp4']}).success,false);
@@ -72,6 +79,16 @@ assert.equal(ruleSchema.parse({...defaults,appAccessMode:'allowlist',restrictedA
 assert.equal(ruleSchema.safeParse({...defaults,appAccessMode:'invalid'}).success,false);
 assert.equal(ruleSchema.safeParse({...defaults,restrictedApps:['not a package']}).success,false);
 assert.equal(normalizeRules({appAccessMode:'unknown' as any}).appAccessMode,'none');
+// 单个应用每日限时默认值、校验与归一化
+const preAppLimits={...defaults} as Record<string,unknown>;
+delete preAppLimits.appDailyLimits;
+assert.deepEqual(ruleSchema.parse(preAppLimits).appDailyLimits,{});
+assert.deepEqual(ruleSchema.parse({...defaults,appDailyLimits:{'com.netease.party':10}}).appDailyLimits,{'com.netease.party':10});
+assert.equal(ruleSchema.safeParse({...defaults,appDailyLimits:{'com.netease.party':0}}).success,false);
+assert.equal(ruleSchema.safeParse({...defaults,appDailyLimits:{'com.netease.party':481}}).success,false);
+assert.equal(ruleSchema.safeParse({...defaults,appDailyLimits:{'not a pkg':10}}).success,false);
+assert.equal(ruleSchema.safeParse({...defaults,appDailyLimits:Object.fromEntries(Array.from({length:101},(_,i)=>[`com.example.a${i}`,10]))}).success,false);
+assert.deepEqual(normalizeAppDailyLimits({' com.netease.party ':10,'bad':5,'com.example.big':999,'com.example.low':0}),{'com.netease.party':10,'com.example.big':480,'com.example.low':1});
 // #230：出题顺序「没做过的题先出」。旧配置没有这个键时按关闭处理。
 const orderConfig={...defaults} as Record<string,unknown>;
 delete orderConfig.newFirst;
@@ -152,4 +169,9 @@ for (const v of [0, 3, 30]) assert.equal(ruleSchema.parse({...defaults,autoNextS
 for (const v of [-1, 0.5, 31, NaN]) assert.equal(ruleSchema.safeParse({...defaults,autoNextSeconds:v}).success,false);
 assert.equal(ruleSchema.parse({...defaults,soundEffects:true}).soundEffects,true);
 assert.equal(normalizeRules({soundEffects:true}).soundEffects,true);
+const preLockAudio={...defaults} as Record<string,unknown>;
+delete preLockAudio.lockScreenAudioEnabled;
+assert.equal(ruleSchema.parse(preLockAudio).lockScreenAudioEnabled,false);
+assert.equal(ruleSchema.parse({...defaults,lockScreenAudioEnabled:true}).lockScreenAudioEnabled,true);
+assert.equal(normalizeRules({lockScreenAudioEnabled:true}).lockScreenAudioEnabled,true);
 console.log('PASS schedule validation, quotas, rest/review/font bounds, video settings, watch whitelist, question order, study modes and backward-compatible defaults');

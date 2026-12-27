@@ -95,10 +95,14 @@ internal class RuntimeHostBridge(private val appCtx: Context) : HostBridge {
 
     override fun installedAppsJson(): String = try {
         val pm = appCtx.packageManager
-        val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val queries = listOf(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)
+        )
         val seen = HashSet<String>()
         val out = JSONArray()
-        pm.queryIntentActivities(main, 0).asSequence()
+        queries.asSequence()
+            .flatMap { pm.queryIntentActivities(it, 0).asSequence() }
             .mapNotNull { info ->
                 val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
                 if (pkg == appCtx.packageName || !seen.add(pkg)) return@mapNotNull null
@@ -223,11 +227,16 @@ internal object RuntimeBootGuard {
     fun reset() { pendingCode = 0 }
     fun markPending(code: Int) { pendingCode = code }
 
+    /** 已验证通过且未记录运行期崩溃的不可变热更包，冷启不再重新挂起防崩计次，避免系统连杀误拉黑。 */
+    internal fun shouldArmBootProbation(code: Int, verifiedCode: Int, failCount: Int): Boolean =
+        code > 0 && (verifiedCode != code || failCount > 0)
+
     fun markHealthy(ctx: Context, activeSource: String, activeCode: Int) {
         val code = pendingCode
         if (code <= 0 || activeSource != "hot" || activeCode != code) return
         pendingCode = 0
         val appCtx = ctx.applicationContext ?: ctx
+        Prefs.setRuntimeVerifiedCode(appCtx, code)
         Prefs.clearRuntimeBootGuard(appCtx)
         Thread {
             try { RuntimeStorage.cleanupOldDirs(appCtx, setOf(code)) } catch (_: Throwable) { }
@@ -250,6 +259,7 @@ internal object RuntimeBootGuard {
         // 启动阶段尚未清零的尝试已在 init() 里计过一次，这里不再重复加 1
         if (pendingCode == activeCode) return
         val appCtx = ctx.applicationContext ?: ctx
+        if (Prefs.runtimeVerifiedCode(appCtx) == activeCode) Prefs.setRuntimeVerifiedCode(appCtx, 0)
         val prevCount = if (Prefs.runtimeBootPendingCode(appCtx) == activeCode) Prefs.runtimeBootFailCount(appCtx) else 0
         Prefs.recordRuntimeBootAttempt(appCtx, activeCode, prevCount + 1)
     }

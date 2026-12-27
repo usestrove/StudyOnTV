@@ -19,6 +19,7 @@ import android.view.Window
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.JsResult
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -55,13 +56,25 @@ internal object ParentRemoteConsoleDialog {
         lateinit var statusLabel: TextView
         lateinit var progressBar: ProgressBar
         var proxy: ParentRemoteTunnel.RemoteLoopbackProxy? = null
+        var maintenanceToastShown = false
+        val filePicker = ParentRemoteFilePickerSession(activity, bridge)
 
         fun updateStatusUi(st: String) {
             activity.runOnUiThread {
                 if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                 val (color, label) = when (st) {
-                    "online" -> p.green to "远程已连"
+                    "online" -> {
+                        maintenanceToastShown = false
+                        p.green to "远程已连"
+                    }
                     "offline" -> p.amber to "设备离线"
+                    "maintenance" -> {
+                        if (!maintenanceToastShown) {
+                            maintenanceToastShown = true
+                            Toast.makeText(activity, ParentRemoteTunnel.MAINTENANCE_MESSAGE, Toast.LENGTH_LONG).show()
+                        }
+                        p.amber to "维护中"
+                    }
                     "error" -> p.amber to "连接异常"
                     else -> p.accent to "连接中…"
                 }
@@ -159,6 +172,7 @@ internal object ParentRemoteConsoleDialog {
                 } else false
             }
             setOnDismissListener {
+                filePicker.cancel()
                 try { proxy?.close() } catch (_: Exception) { }
                 proxy = null
                 try {
@@ -169,13 +183,34 @@ internal object ParentRemoteConsoleDialog {
         }
 
         val startedProxy = try {
-            ParentRemoteTunnel.RemoteLoopbackProxy(activity, bridge, device.pairCode) { st -> updateStatusUi(st) }.also {
+            ParentRemoteTunnel.RemoteLoopbackProxy(
+                context = activity,
+                bridge = bridge,
+                pairCode = device.pairCode,
+                previouslyConnected = device.lastSeenAt > 0L,
+                onRemoteEvent = { evt ->
+                    val type = org.json.JSONObject.quote(evt.optString("type", "state_changed"))
+                    val reason = org.json.JSONObject.quote(evt.optString("reason", "state"))
+                    val js = "window.dispatchEvent(new CustomEvent('sotv-remote-event',{detail:{type:$type,reason:$reason}}));"
+                    activity.runOnUiThread {
+                        if (activity.isFinishing || activity.isDestroyed || !dialog.isShowing) return@runOnUiThread
+                        try {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+                                webView.evaluateJavascript(js, null)
+                            } else {
+                                webView.loadUrl("javascript:$js")
+                            }
+                        } catch (_: Throwable) { }
+                    }
+                }
+            ) { st -> updateStatusUi(st) }.also {
                 it.start()
             }
         } catch (e: Exception) {
             Toast.makeText(activity, "无法启动远程连接：${e.message}", Toast.LENGTH_LONG).show()
             return
         }
+        ParentAdminUiStore.syncAsync(activity, bridge, force = false)
         proxy = startedProxy
         val expectedPort = startedProxy.port
 
@@ -193,7 +228,11 @@ internal object ParentRemoteConsoleDialog {
 
             @JavascriptInterface
             fun runtimeCall(action: String?, payloadJson: String?): String {
-                if (action == "removeRemotePair") {
+                val act = action.orEmpty()
+                if (ParentFileExporter.isExportAction(act)) {
+                    return ParentFileExporter.handleAction(activity, act, payloadJson.orEmpty())
+                }
+                if (act == "removeRemotePair") {
                     ParentRemoteTunnel.removeByRoomOrId(bridge, device.roomId)
                     activity.runOnUiThread { onRemoved() }
                     return """{"ok":true}"""
@@ -252,6 +291,7 @@ internal object ParentRemoteConsoleDialog {
             javaScriptEnabled = true
             domStorageEnabled = true
             allowFileAccess = false
+            allowContentAccess = true
             useWideViewPort = true
             loadWithOverviewMode = true
             setSupportZoom(false)
@@ -286,6 +326,12 @@ internal object ParentRemoteConsoleDialog {
                 progressBar.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
             }
 
+            override fun onShowFileChooser(
+                webView: WebView,
+                filePathCallback: ValueCallback<Array<Uri>>,
+                fileChooserParams: FileChooserParams
+            ): Boolean = filePicker.open(filePathCallback, fileChooserParams)
+
             override fun onJsAlert(view: WebView, url: String, message: String, result: JsResult): Boolean {
                 AlertDialog.Builder(activity)
                     .setMessage(message)
@@ -304,6 +350,21 @@ internal object ParentRemoteConsoleDialog {
                     .show()
                 return true
             }
+        }
+
+        webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            if (!url.startsWith("http://127.0.0.1:$expectedPort/")) return@setDownloadListener
+            val guessed = android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType)
+            Thread {
+                ParentFileExporter.downloadHttpAndShare(
+                    context = activity,
+                    downloadUrl = url,
+                    token = "sotv_remote_e2e",
+                    fallbackFileName = guessed,
+                    userAgent = userAgent,
+                    isPrivateLan = true
+                )
+            }.apply { isDaemon = true; name = "sotv-remote-export" }.start()
         }
 
         dialog.show()

@@ -2,7 +2,8 @@ import { t } from '@/i18n';
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { api } from './api';
+import { api, pollInterval } from './api';
+import { useSaveOnLeave } from '@/hooks/use-save-on-leave';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field';
@@ -28,7 +29,7 @@ const inIntRange = (v: unknown, min: number, max: number) => {
 /** 自动补题与远程题库订阅共用一份配置：同一个表单、同一次自动保存，页面上拆成两个分组。 */
 export default function BankAutomationPanel({ sessionId }: { sessionId: number }) {
   const client = useQueryClient();
-  const query = useQuery({ queryKey: ['bankAutomation', sessionId], queryFn: () => api('/api/bank-automation'), refetchInterval: 5000 });
+  const query = useQuery({ queryKey: ['bankAutomation', sessionId], queryFn: () => api('/api/bank-automation'), refetchInterval: pollInterval(5000, 25000) });
   const [dirty, setDirty] = useState(false);
   const [saved, setSaved] = useState(false);
   const [form, setForm] = useState<any>({
@@ -92,6 +93,9 @@ export default function BankAutomationPanel({ sessionId }: { sessionId: number }
     const timer = window.setTimeout(() => save.mutate(form), 800);
     return () => window.clearTimeout(timer);
   }, [signature, dirty, valid, save.isPending, failedSignature]);
+
+  const saving = save.isPending && JSON.stringify(save.variables) === signature;
+  useSaveOnLeave(dirty && valid && !saving && failedSignature !== signature && (() => save.mutate(form)));
 
   const sync = useMutation({
     mutationFn: () => api('/api/bank-automation/sync', 'POST', {}),

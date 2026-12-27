@@ -27,10 +27,17 @@ object DeviceRuntime {
         (app as android.app.Application).registerActivityLifecycleCallbacks(object : android.app.Application.ActivityLifecycleCallbacks {
             override fun onActivityResumed(activity: android.app.Activity) {
                 Foreground.resumeOwn(activity)
-                GateService.onOwnActivityResumed(activity is MainActivity)
+                if (activity is MainActivity) AnswerInput.onHostActivityResumed()
+                GateService.onOwnActivityResumed(
+                    isLearningActivity = activity is MainActivity,
+                    isMultiWindow = Foreground.isActivityMultiWindow(activity)
+                )
                 DebugCaptureOverlay.attachToActivity(activity)
             }
-            override fun onActivityPaused(activity: android.app.Activity) { Foreground.pauseOwn(activity) }
+            override fun onActivityPaused(activity: android.app.Activity) {
+                Foreground.pauseOwn(activity)
+                AnswerInput.onActivityPaused(activity)
+            }
             override fun onActivityCreated(activity: android.app.Activity, state: android.os.Bundle?) = Unit
             override fun onActivityStarted(activity: android.app.Activity) = Unit
             override fun onActivityStopped(activity: android.app.Activity) = Unit

@@ -23,9 +23,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.Toast
-import java.net.HttpURLConnection
-import java.net.Proxy
-import java.net.URL
+import com.studyontv.parent.runtime.ParentFileExporter
 import java.util.concurrent.Executors
 
 /**
@@ -42,7 +40,6 @@ class DeviceConsoleActivity : Activity() {
         const val EXTRA_SCHEME = "scheme"
 
         private const val REQ_FILE_CHOOSER = 4101
-        private const val REQ_SAVE_DOWNLOAD = 4102
 
         /**
          * 解析 WebView 文件选择器的 Intent MIME 类型：
@@ -68,6 +65,7 @@ class DeviceConsoleActivity : Activity() {
         }
     }
 
+    private val osShell by lazy { ParentActivityShell("console", this) }
     private val io = Executors.newSingleThreadExecutor()
 
     private lateinit var views: DeviceConsoleViews
@@ -75,8 +73,6 @@ class DeviceConsoleActivity : Activity() {
     private var deviceId: String = ""
     private var deviceName: String = ""
     private var pendingFileCallback: ValueCallback<Array<Uri>>? = null
-    private var pendingDownloadUrl: String? = null
-    private var pendingDownloadUserAgent: String? = null
 
     private inner class ParentSessionBridge {
         @JavascriptInterface
@@ -93,9 +89,13 @@ class DeviceConsoleActivity : Activity() {
 
         @JavascriptInterface
         fun runtimeCall(action: String?, payloadJson: String?): String {
+            val act = action.orEmpty()
+            if (ParentFileExporter.isExportAction(act)) {
+                return ParentFileExporter.handleAction(this@DeviceConsoleActivity, act, payloadJson.orEmpty())
+            }
             val devJson = DeviceStore.load(this@DeviceConsoleActivity).firstOrNull { it.id == deviceId }?.toJson()?.toString() ?: "{}"
             return ParentRuntimeManager.withFallback {
-                it.handleConsoleBridge(action.orEmpty(), payloadJson.orEmpty(), devJson)
+                it.handleConsoleBridge(act, payloadJson.orEmpty(), devJson)
             }.orEmpty()
         }
 
@@ -148,6 +148,7 @@ class DeviceConsoleActivity : Activity() {
         ParentRuntimeManager.init(this)
         val palette = ParentUi.palette(this)
         ParentUi.applySystemBars(this, palette)
+        if (osShell.attach(savedInstanceState)) return
 
         val ip = intent.getStringExtra(EXTRA_IP).orEmpty()
         val scheme = intent.getStringExtra(EXTRA_SCHEME).orEmpty().lowercase().let { if (it == "https") "https" else "http" }
@@ -206,6 +207,7 @@ class DeviceConsoleActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (osShell.isActive) { osShell.onResume(); return }
         ParentDebugFab.attach(this, { currentRouteLabel() }, { targetHost.host })
     }
 
@@ -378,22 +380,21 @@ class DeviceConsoleActivity : Activity() {
 
         webView.setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             if (!url.startsWith("${targetHost.baseUrl}/")) {
-                Toast.makeText(this, "请用浏览器导出", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "请更新后台后重新导出", Toast.LENGTH_SHORT).show()
                 return@DownloadListener
             }
             val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
-            pendingDownloadUrl = url
-            pendingDownloadUserAgent = userAgent
-            val saveIntent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = mimeType?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
-                putExtra(Intent.EXTRA_TITLE, fileName)
-            }
-            try {
-                @Suppress("DEPRECATION")
-                startActivityForResult(saveIntent, REQ_SAVE_DOWNLOAD)
-            } catch (_: Exception) {
-                Toast.makeText(this, "系统不支持保存文件", Toast.LENGTH_SHORT).show()
+            val token = DeviceStore.loadSessionToken(this, deviceId)
+            val isPrivate = LanNet.isPrivateLanIp(targetHost.ip)
+            io.execute {
+                ParentFileExporter.downloadHttpAndShare(
+                    context = this@DeviceConsoleActivity,
+                    downloadUrl = url,
+                    token = token,
+                    fallbackFileName = fileName,
+                    userAgent = userAgent,
+                    isPrivateLan = isPrivate
+                )
             }
         })
     }
@@ -410,6 +411,7 @@ class DeviceConsoleActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (osShell.isActive) { osShell.onActivityResult(requestCode, resultCode, data); return }
         if (requestCode == REQ_FILE_CHOOSER) {
             val cb = pendingFileCallback
             pendingFileCallback = null
@@ -430,52 +432,15 @@ class DeviceConsoleActivity : Activity() {
             }
             ParentDiag.info("FileChooser", "selected count=${uris.size}")
             cb.onReceiveValue(if (uris.isEmpty()) null else uris.toTypedArray())
-        } else if (requestCode == REQ_SAVE_DOWNLOAD) {
-            val downloadUrl = pendingDownloadUrl
-            val ua = pendingDownloadUserAgent
-            pendingDownloadUrl = null
-            pendingDownloadUserAgent = null
-            val destUri = if (resultCode == RESULT_OK) data?.data else null
-            if (downloadUrl != null && destUri != null) {
-                saveHttpDownload(downloadUrl, ua, destUri)
-            }
-        }
-    }
-
-    private fun saveHttpDownload(downloadUrl: String, userAgent: String?, destUri: Uri) {
-        Toast.makeText(this, "正在导出…", Toast.LENGTH_SHORT).show()
-        val cookie = CookieManager.getInstance().getCookie(downloadUrl)
-        io.execute {
-            var conn: HttpURLConnection? = null
-            try {
-                val parsedUrl = URL(downloadUrl)
-                val rawConn = if (LanNet.isPrivateLanIp(targetHost.ip)) parsedUrl.openConnection(Proxy.NO_PROXY) else parsedUrl.openConnection()
-                conn = (rawConn as HttpURLConnection).apply {
-                    connectTimeout = 8_000
-                    readTimeout = 20_000
-                    instanceFollowRedirects = false
-                    if (!userAgent.isNullOrBlank()) setRequestProperty("User-Agent", userAgent)
-                    if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
-                }
-                if (conn.responseCode !in 200..299) {
-                    throw Exception("HTTP ${conn.responseCode}")
-                }
-                val outStream = contentResolver.openOutputStream(destUri)
-                    ?: throw Exception("无法写入目标位置")
-                conn.inputStream.use { input ->
-                    outStream.use { output -> input.copyTo(output) }
-                }
-                runOnUiThread { Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show() }
-            } catch (e: Exception) {
-                runOnUiThread { Toast.makeText(this, "导出失败：${e.message}", Toast.LENGTH_LONG).show() }
-            } finally {
-                conn?.disconnect()
-            }
         }
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (osShell.isActive) {
+            if (!osShell.onBackPressed()) super.onBackPressed()
+            return
+        }
         if (this::views.isInitialized && !views.isOfflineVisible() && views.webView.canGoBack()) {
             views.webView.goBack()
         } else {
@@ -484,11 +449,13 @@ class DeviceConsoleActivity : Activity() {
     }
 
     override fun onPause() {
+        if (osShell.isActive) { osShell.onPause(); super.onPause(); return }
         super.onPause()
         try { CookieManager.getInstance().flush() } catch (_: Exception) { }
     }
 
     override fun onDestroy() {
+        if (osShell.isActive) { osShell.onDestroy(); io.shutdownNow(); super.onDestroy(); return }
         pendingFileCallback?.onReceiveValue(null)
         pendingFileCallback = null
         io.shutdownNow()

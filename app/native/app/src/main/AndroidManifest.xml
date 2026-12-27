@@ -45,8 +45,10 @@
     <queries>
         <intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.HOME" /></intent>
         <intent><action android:name="android.settings.SETTINGS" /></intent>
-        <!-- 不计时白名单：家长面板要列出已安装的可启动应用 -->
+        <!-- 不计时白名单：家长面板要列出已安装的可启动应用（含纯 TV 端 Leanback 应用与系统直播信号源） -->
         <intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent>
+        <intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LEANBACK_LAUNCHER" /></intent>
+        <intent><action android:name="android.media.tv.TvInputService" /></intent>
         <!-- 本地语音诊断：Android 11+ 不声明就查不到任何 TTS 引擎（#128） -->
         <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
         <!-- 进程内语音转文字：Android 11+ 不声明则 SpeechRecognizer.isRecognitionAvailable 恒为 false -->
@@ -55,6 +57,14 @@
         <intent><action android:name="android.content.pm.action.CONFIRM_INSTALL" /></intent>
         <!-- 手机 / 平板拍照提交答案：Android 11+ 探测系统相机，无需申请 CAMERA 敏感权限 -->
         <intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent>
+        <!-- OS 底座预埋非敏感查询：文件导入导出、系统分享、外部链接与音频媒体服务，避免软件层升级时被 Android 11+ 包可见性拦截 -->
+        <intent><action android:name="android.intent.action.OPEN_DOCUMENT" /><data android:mimeType="*/*" /></intent>
+        <intent><action android:name="android.intent.action.CREATE_DOCUMENT" /><data android:mimeType="*/*" /></intent>
+        <intent><action android:name="android.intent.action.SEND" /><data android:mimeType="*/*" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="https" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="http" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:mimeType="application/vnd.android.package-archive" /></intent>
+        <intent><action android:name="android.media.browse.MediaBrowserService" /></intent>
     </queries>
 
     <application
@@ -69,7 +79,7 @@
 
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|keyboardHidden|navigation"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation|screenLayout|smallestScreenSize"
             android:excludeFromRecents="true"
             android:exported="true"
             android:launchMode="singleTask"
@@ -101,14 +111,18 @@
              singleTask 仍然独占 com.studyontv.tv.gate 这个任务，但允许输入页叠在学习页之上。 -->
         <activity
             android:name=".GateActivity"
-            android:configChanges="orientation|screenSize|keyboardHidden|navigation"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation|screenLayout|smallestScreenSize"
             android:excludeFromRecents="true"
             android:launchMode="singleTask"
             android:screenOrientation="unspecified"
             android:taskAffinity="com.studyontv.tv.gate"
             android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" />
 
-        <activity android:name=".EducationalVideoActivity" android:exported="false" android:configChanges="orientation|screenSize" />
+        <activity
+            android:name=".EducationalVideoActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|navigation"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" />
 
         <!-- 同 GateActivity（#160）：不用 singleInstance，避免从更新页拉起的系统确认页或
              ACTION_VIEW 安装器被强行拆到新任务，导致小米等电视立刻清掉本进程并撤销临时 URI 授权。 -->
@@ -127,6 +141,22 @@
             android:screenOrientation="unspecified" />
 
         <activity android:name=".ParentActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+
+        <!-- OS 通用占位 Activity 壳：软件本体（:runtime）未来新增任意全屏页或半透明弹窗页都可直接复用，无需再改 Manifest 重装底座 -->
+        <activity
+            android:name=".ProxyActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation|screenLayout|smallestScreenSize"
+            android:exported="false"
+            android:screenOrientation="unspecified"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".TranslucentProxyActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation|screenLayout|smallestScreenSize"
+            android:exported="false"
+            android:screenOrientation="unspecified"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:windowSoftInputMode="adjustResize" />
 
         <service
             android:name=".GateService"

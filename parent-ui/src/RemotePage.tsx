@@ -2,14 +2,14 @@ import { t } from '@/i18n';
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { api } from './api';
+import { api, pollInterval } from './api';
 import RemoteActionDialog, { type CustomRemoteAction } from './components/remote/RemoteActionDialog';
 import ReminderDialog from './components/remote/ReminderDialog';
+import DictationDialog from './components/remote/DictationDialog';
 import RemoteSummaryCard from './components/remote/RemoteSummaryCard';
 import TodayTodoList, { permissionIssues } from './components/remote/TodayTodoList';
 import WeekPractice from './components/remote/WeekPractice';
 import PageColumns from './components/PageColumns';
-import { defaults } from './schema';
 import { Button } from '@/components/ui/button';
 import { FieldDescription } from '@/components/ui/field';
 import { ListGroup, ListRow } from '@/components/ui/list';
@@ -52,13 +52,13 @@ export default function RemotePage({
   const reviews = useQuery({
     queryKey: ['reviews', sessionId],
     queryFn: () => api('/api/reviews'),
-    refetchInterval: 15000,
+    refetchInterval: pollInterval(15000, 60000),
   });
   const liveDeviceQuery = useQuery({
     queryKey: ['device', sessionId],
     queryFn: () => api('/api/device'),
     initialData: device,
-    refetchInterval: 5000,
+    refetchInterval: pollInterval(5000, 30000),
   });
   const liveDevice = liveDeviceQuery.data ?? device;
   const pendingCount = reviews.data?.items?.length || 0;
@@ -89,7 +89,8 @@ export default function RemotePage({
 
   const switchMode = useMutation({
     mutationFn: (patch: Record<string, any>) =>
-      api('/api/config', 'PUT', { ...defaults, ...(state?.config || {}), ...patch }),
+      // 只提交要改的字段：整份提交会把别处刚改的规则盖回旧值
+      api('/api/config', 'PUT', patch),
     onSuccess: (result, patch) => {
       client.setQueryData(['state', sessionId], (old: any) =>
         old ? { ...old, config: result.config } : old,
@@ -118,7 +119,11 @@ export default function RemotePage({
         old ? { ...old, learning: result.learning } : old,
       );
       client.invalidateQueries({ queryKey: ['state', sessionId] });
-      toast.success(body.label);
+      if (body.action === 'credit' && (body.minutes || 0) > 0 && result?.learning?.reason === 'schedule') {
+        toast.info(t('remote.creditSavedSchedule', { p1: body.minutes || 0 }));
+      } else {
+        toast.success(body.label);
+      }
     },
     onError: (error: any) => toast.error(error.message),
   });
@@ -129,7 +134,15 @@ export default function RemotePage({
   const [adjustSign, setAdjustSign] = useState(1);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [reminderOpen, setReminderOpen] = useState(false);
+  const [dictationOpen, setDictationOpen] = useState(false);
   const [custom, setCustom] = useState<CustomRemoteAction | null>(null);
+  const dictationQuery = useQuery({
+    queryKey: ['dictation', sessionId],
+    queryFn: () => api('/api/runtime-ext/parent/dictation'),
+    refetchInterval: dictationOpen ? false : pollInterval(15000, 60000),
+    retry: false,
+  });
+  const dictationActive = !!dictationQuery.data?.state && dictationQuery.data.state !== 'idle';
 
   function submitCustom() {
     const minutes = Number(custom?.minutes);
@@ -218,6 +231,8 @@ export default function RemotePage({
                 setCustom({ mode: 'credit', minutes: '15' });
               }}
               onOpenReminder={() => setReminderOpen(true)}
+              onOpenDictation={() => setDictationOpen(true)}
+              dictationActive={dictationActive}
               onEnableQuickStudy={() =>
                 switchMode.mutate({ memorizeFirst: true, spacedRepetitionEnabled: true })
               }
@@ -244,7 +259,10 @@ export default function RemotePage({
             {/* 管控中时提醒在表盘卡片里；纯学习模式没有那排操作，单独给一行入口 */}
             {(!supervisionEnabled || !mode) && <ListGroup className="order-4">
               {!supervisionEnabled && (
-                <ListRow title={t('reminder.entryTitle')} hint={t('reminder.entryHint')} onClick={() => setReminderOpen(true)} />
+                <>
+                  <ListRow title={t('reminder.entryTitle')} hint={t('reminder.entryHint')} onClick={() => setReminderOpen(true)} />
+                  <ListRow title={t('dictation.actionBtn')} onClick={() => setDictationOpen(true)} />
+                </>
               )}
               {supervisionEnabled && !mode && (confirmOpen ? (
               <div role="alert" className="flex flex-wrap items-center justify-between gap-2 py-3">
@@ -288,6 +306,7 @@ export default function RemotePage({
         onSubmit={submitCustom}
       />
       <ReminderDialog open={reminderOpen} onOpenChange={setReminderOpen} />
+      <DictationDialog open={dictationOpen} onOpenChange={setDictationOpen} sessionId={sessionId} />
     </>
   );
 }

@@ -95,17 +95,19 @@ class GateOverlay(
     private val reloadPageTask = Runnable {
         val view = web ?: return@Runnable
         if (!attached || currentUrl.isEmpty()) return@Runnable
-        try { view.loadUrl(currentUrl); view.invalidate(); view.requestLayout() } catch (_: Exception) { }
+        try {
+            // 同 hash 地址调 loadUrl 在 Chromium 下不会重载文档，已打开目标页时用 reload() 真正刷新
+            if (view.url.isNullOrEmpty() || view.url == "about:blank") view.loadUrl(currentUrl) else view.reload()
+            view.invalidate(); view.requestLayout()
+        } catch (_: Exception) { }
     }
 
     private fun retryOrFailBlank(limit: Int, delayMs: Long, reason: String) {
         if (blankRetries < limit && currentUrl.isNotEmpty()) {
             blankRetries++
             Diag.warn("Gate", "overlay blank ($reason) retry=$blankRetries type=${windowTypeName()} → reload")
-            handler.removeCallbacks(reloadPageTask)
-            handler.postDelayed(reloadPageTask, delayMs)
-            handler.removeCallbacks(probePageTask)
-            handler.postDelayed(probePageTask, 3500)
+            handler.removeCallbacks(reloadPageTask); handler.postDelayed(reloadPageTask, delayMs)
+            handler.removeCallbacks(probePageTask); handler.postDelayed(probePageTask, 4500)
         } else {
             verifiedVisible = false
             attachAt = 0L
@@ -139,6 +141,8 @@ class GateOverlay(
         fail("render-gone", "webview-render-process-gone type=${windowTypeName()}")
         destroy()
     }
+
+    private fun cancelProbeTasks() { handler.removeCallbacks(verifyVisibility); handler.removeCallbacks(probePageTask); handler.removeCallbacks(reloadPageTask) }
 
     private fun fail(kind: String, detail: String) {
         lastErrorKind = kind
@@ -221,18 +225,21 @@ class GateOverlay(
                 view.loadUrl(url)
                 view.postDelayed({ try { view.invalidate(); view.requestLayout() } catch (_: Exception) { } }, 350)
                 if (reused) view.evaluateJavascript("window.SOTV_RESUME&&SOTV_RESUME()", null)
+                AnswerInput.deliverPending(view)
             } else view.evaluateJavascript("window.SOTV_RESUME&&SOTV_RESUME()", null)
             view.requestFocus()
-            handler.removeCallbacks(verifyVisibility)
-            handler.removeCallbacks(probePageTask)
-            handler.removeCallbacks(reloadPageTask)
+            cancelProbeTasks()
             handler.postDelayed(verifyVisibility, 1000)
-            handler.postDelayed(probePageTask, 2500)
+            // 电视首次冷启 WebView 常见耗时 2.5~3.5 秒，冷启探针放宽到 4.5 秒避免打断正常首帧渲染
+            handler.postDelayed(probePageTask, if (reused) 2500L else 4500L)
             MediaPause.pause(context)
             true
         } catch (e: Exception) {
             fail("window", "window=${windowTypeName()} ${e.javaClass.simpleName}: ${e.message ?: ""}")
-            Diag.error("Gate", "addView failed type=${windowTypeName()} canDraw=${canDraw(context)}", e)
+            val msg = "addView failed type=${windowTypeName()} canDraw=${canDraw(context)}"
+            if (e is WindowManager.BadTokenException && windowType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY) {
+                Diag.warn("Gate", "$msg ${e.message ?: ""}")
+            } else Diag.error("Gate", msg, e)
             destroy()
             false
         }
@@ -241,9 +248,7 @@ class GateOverlay(
     fun suspend() = suspendInternal(notifyCancel = true)
 
     private fun suspendInternal(notifyCancel: Boolean) {
-        handler.removeCallbacks(verifyVisibility)
-        handler.removeCallbacks(probePageTask)
-        handler.removeCallbacks(reloadPageTask)
+        cancelProbeTasks()
         dismissInlineInput(notifyCancel = notifyCancel)
         val host = container ?: return
         if (attached) {
@@ -291,9 +296,7 @@ class GateOverlay(
 
     fun destroy() {
         handler.removeCallbacks(release); releaseScheduled = false
-        handler.removeCallbacks(verifyVisibility)
-        handler.removeCallbacks(probePageTask)
-        handler.removeCallbacks(reloadPageTask)
+        cancelProbeTasks()
         val view = web ?: return
         suspendInternal(notifyCancel = false)
         MediaPause.release(context)
@@ -332,23 +335,23 @@ class GateOverlay(
     }
 
     private inner class Bridge {
+        private fun openExternalInput(open: (WebView) -> Unit) {
+            pageReady = true
+            web?.let(open)
+            if (InputSupport.active) suspend()
+        }
         @JavascriptInterface fun apiToken(): String = AdminAuth.deviceToken
         @JavascriptInterface fun deviceInfo(): String = org.json.JSONObject()
             .put("platform", if (DeviceBridge.isTv(context)) "android-tv" else "android").put("night", TvUi.systemNight(context)).toString()
         @JavascriptInterface fun answerInput(voice: Boolean) {
-            handler.post {
-                web?.let { InputSupport.open(context, it, voice) }
-                if (InputSupport.active) suspend()
-            }
+            handler.post { openExternalInput { InputSupport.open(context, it, voice) } }
         }
         @JavascriptInterface fun answerText(draft: String, prompt: String) {
             handler.post {
                 if (DeviceBridge.isTv(context) && attached) {
+                    pageReady = true
                     showInlineInput(draft, prompt, passwordMode = false)
-                } else {
-                    web?.let { InputSupport.openText(context, it, draft, prompt) }
-                    if (InputSupport.active) suspend()
-                }
+                } else openExternalInput { InputSupport.openText(context, it, draft, prompt) }
             }
         }
         private fun canExitNow(): Boolean = try {
@@ -401,10 +404,7 @@ class GateOverlay(
         }
         @JavascriptInterface fun watchLesson() { handler.post { VideoLessons.open(context);hide() } }
         @JavascriptInterface fun answerVoice(draft: String, prompt: String, language: String) {
-            handler.post {
-                web?.let { InputSupport.openVoice(context, it, draft, prompt, SpeechReader.recognitionLanguage(language)) }
-                if (InputSupport.active) suspend()
-            }
+            handler.post { openExternalInput { InputSupport.openVoice(context, it, draft, prompt, SpeechReader.recognitionLanguage(language)) } }
         }
         @JavascriptInterface fun toggleInlineVoice(language: String) {
             handler.post { web?.let { InlineVoiceInput.toggle(context, it, language) } }
@@ -415,9 +415,11 @@ class GateOverlay(
         @JavascriptInterface fun updateInfo(): String = ""
         @JavascriptInterface fun openParent() {
             handler.post {
+                val exitSplit = Foreground.hasMultiWindowActivity() && goHome?.invoke() == true
                 GateService.hideGates()
                 hide()
-                context.startActivity(Intent(context, ParentActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                val launch = Runnable { context.startActivity(Intent(context, ParentActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                if (exitSplit) handler.postDelayed(launch, 180) else launch.run()
             }
         }
         @JavascriptInterface fun askParentPassword() {
@@ -426,11 +428,9 @@ class GateOverlay(
                 if (!allowed) return@post
                 val prompt = context.getString(R.string.bridge_prompt_quiz_unlock, DeviceBridge.QUIZ_UNLOCK_MINUTES)
                 if (DeviceBridge.isTv(context) && attached) {
+                    pageReady = true
                     showInlineInput("", prompt, passwordMode = true)
-                } else {
-                    web?.let { InputSupport.openPassword(context, it, prompt) }
-                    if (InputSupport.active) suspend()
-                }
+                } else openExternalInput { InputSupport.openPassword(context, it, prompt) }
             }
         }
         @JavascriptInterface fun quizUnlock(value: String): String {
@@ -453,11 +453,9 @@ class GateOverlay(
             handler.post {
                 val prompt = context.getString(R.string.bridge_prompt_settings_unlock)
                 if (DeviceBridge.isTv(context) && attached) {
+                    pageReady = true
                     showInlineInput("", prompt, passwordMode = true)
-                } else {
-                    web?.let { InputSupport.openPassword(context, it, prompt) }
-                    if (InputSupport.active) suspend()
-                }
+                } else openExternalInput { InputSupport.openPassword(context, it, prompt) }
             }
         }
         @JavascriptInterface fun settingsUnlock(value: String): String {

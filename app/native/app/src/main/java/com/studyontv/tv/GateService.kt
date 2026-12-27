@@ -17,6 +17,7 @@ import android.provider.Settings
 import android.view.View
 
 class GateService : Service() {
+    private val osShell by lazy { OsServiceShell("gate", this) }
     internal val handler = Handler(Looper.getMainLooper())
     internal var lastTickElapsed = SystemClock.elapsedRealtime()
     internal var lastTickUptime = SystemClock.uptimeMillis()
@@ -37,6 +38,8 @@ class GateService : Service() {
     @Volatile internal var settingsBlockedNow = false
     @Volatile internal var appRestrictedNow = false
     @Volatile internal var restrictedAppPackage: String? = null
+    @Volatile internal var lockedAudioBlockedNow = false
+    @Volatile internal var lastNonLauncherPkg: String? = null
     internal var lastDiag = ""
     internal var lastAccessibilityCheckAt = -1L
     internal var lastOverlayCheckAt = -1L
@@ -101,6 +104,12 @@ class GateService : Service() {
         // #166：2GB 内存电视被强杀后重启时 IO 慢，先抢在任何数据库/磁盘操作前调用 startForeground，避免 5 秒超时崩掉
         enterForegroundNotification()
         DeviceRuntime.ensure(this)
+        OsKernelImpl.registerGateService(this)
+        if (osShell.attach()) {
+            instance = this
+            Prefs.setServiceRunning(this, true)
+            return
+        }
         PeerDiscovery.start(this, DeviceRuntime.store)
         UninstallGuard.restoreOwnerPolicy(this)
         overlay = GateOverlay(this, GateOverlay.applicationWindowType())
@@ -112,6 +121,7 @@ class GateService : Service() {
         try {
             val filter = IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
                 addAction(Intent.ACTION_SCREEN_OFF)
                 addAction(Intent.ACTION_SHUTDOWN)
                 addAction("android.intent.action.QUICKBOOT_POWEROFF")
@@ -162,6 +172,7 @@ class GateService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         enterForegroundNotification()
+        if (osShell.isActive) return osShell.onStartCommand(intent, flags, startId) ?: START_STICKY
         return START_STICKY
     }
 
@@ -169,6 +180,11 @@ class GateService : Service() {
 
     /** 手机上从“最近任务”划掉应用时，部分系统会连带停止服务；2 秒后自动拉起 */
     override fun onTaskRemoved(rootIntent: Intent?) {
+        if (osShell.isActive) {
+            osShell.onTaskRemoved(rootIntent)
+            super.onTaskRemoved(rootIntent)
+            return
+        }
         scheduleRestart(this, 2000)
         super.onTaskRemoved(rootIntent)
     }
@@ -176,8 +192,9 @@ class GateService : Service() {
     /** 收到系统低内存回调时立即释放后台缓存的隐藏悬浮窗 WebView，绝不碰当前正在显示或等输入的锁屏。 */
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        if (osShell.isActive) { osShell.onTrimMemory(level); return }
         if (::overlay.isInitialized && overlay.hasCachedWebView &&
-            shouldTrimHiddenOverlay(level, overlay.isShowing, InputSupport.active)
+            shouldTrimHiddenOverlay(level, overlay.isShowing, InputSupport.active || AnswerInput.isSettling())
         ) {
             runCatching {
                 overlay.destroy()
@@ -189,10 +206,19 @@ class GateService : Service() {
 
     override fun onLowMemory() {
         super.onLowMemory()
+        if (osShell.isActive) { osShell.onLowMemory(); return }
         onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
     }
 
     override fun onDestroy() {
+        OsKernelImpl.registerGateService(null)
+        if (osShell.isActive) {
+            osShell.onDestroy()
+            instance = null
+            Prefs.setServiceRunning(this, false)
+            super.onDestroy()
+            return
+        }
         try { DeviceRuntime.learning.flushUsage() } catch (_: Exception) { }
         try { PeerDiscovery.stop() } catch (_: Exception) { }
         if (Prefs.onboarded(this)) scheduleRestart(this, 5000)
@@ -274,7 +300,18 @@ class GateService : Service() {
             Handler(Looper.getMainLooper()).post { instance?.overlay?.hide(); WatchAccessibilityService.hideGate() }
         }
 
-        fun onOwnActivityResumed(isLearningActivity: Boolean = false) {
+        fun onOwnActivityResumed(isLearningActivity: Boolean = false, isMultiWindow: Boolean = false) {
+            if (isMultiWindow) {
+                // 分屏或小窗态下自家页面只占半屏，不能把满屏锁屏覆盖层隐藏掉，改为立即重评门卫状态
+                if (InputSupport.active) {
+                    Handler(Looper.getMainLooper()).post {
+                        instance?.overlay?.suspend(); WatchAccessibilityService.suspendGate()
+                    }
+                } else {
+                    refreshNow()
+                }
+                return
+            }
             SystemSettingsGuard.revoke()
             if (isLearningActivity) {
                 instance?.let { service ->

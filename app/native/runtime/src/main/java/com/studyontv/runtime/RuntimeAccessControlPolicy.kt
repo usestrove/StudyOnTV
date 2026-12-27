@@ -1,18 +1,22 @@
 package com.studyontv.runtime
 
 import com.studyontv.host.AccessControlPolicy
+import com.studyontv.host.HostBridge
 import java.util.Locale
 
 /**
  * 厂商安全中心列表、系统临时浮窗识别、防卸载清理与黑白名单规则，随 runtime-v* 热更生效。
  */
-internal class RuntimeAccessControlPolicy : AccessControlPolicy {
+internal class RuntimeAccessControlPolicy(
+    private val bridgeProvider: () -> HostBridge? = { null }
+) : AccessControlPolicy {
 
     companion object {
         private const val MODE_BLACKLIST = "blacklist"
         private const val MODE_ALLOWLIST = "allowlist"
         private const val TAMPER_CLEAR_GUARD_MS = 1_500L
         private const val TAMPER_MAX_DURATION_MS = 60_000L
+        private const val STICKY_PAUSED_FRESH_WINDOW_MS = 3_500L
 
         private val CORE_SETTINGS = setOf(
             "com.android.settings",
@@ -71,6 +75,30 @@ internal class RuntimeAccessControlPolicy : AccessControlPolicy {
             simple.contains("brightnesspopup")
     }
 
+    @Volatile private var pausedStickyWhitelistSinceMs: Long = 0L
+    @Volatile private var pausedStickyWhitelistLastSeenMs: Long = 0L
+
+    internal fun resetStickyState() {
+        pausedStickyWhitelistSinceMs = 0L
+        pausedStickyWhitelistLastSeenMs = 0L
+    }
+
+    /**
+     * 旧底座（v0.7.3–v0.7.7）在 shouldKeepStickyUsage 返回 false 后仍会跌落到 pickRecentUsage
+     * 把刚退后台的白名单应用捞回来；记录连续收到 paused && whitelisted 的时长，供 evaluateTick 在 2.5 秒防抖后拦截复活。
+     */
+    internal fun isStickyWhitelistPausedConfirmed(nowElapsedMs: Long = RuntimeWhitelistVerifier.elapsedMsProvider()): Boolean {
+        val since = pausedStickyWhitelistSinceMs
+        val last = pausedStickyWhitelistLastSeenMs
+        if (since <= 0L || last <= 0L) return false
+        if (nowElapsedMs < last || nowElapsedMs - last > STICKY_PAUSED_FRESH_WINDOW_MS) {
+            pausedStickyWhitelistSinceMs = 0L
+            pausedStickyWhitelistLastSeenMs = 0L
+            return false
+        }
+        return nowElapsedMs >= since && nowElapsedMs - since >= RuntimeWhitelistVerifier.PAUSED_GRACE_MS
+    }
+
     override fun shouldKeepStickyUsage(
         isFresh: Boolean,
         paused: Boolean,
@@ -78,8 +106,23 @@ internal class RuntimeAccessControlPolicy : AccessControlPolicy {
         whitelisted: Boolean,
         isSettingsPkg: Boolean
     ): Boolean {
+        val now = RuntimeWhitelistVerifier.elapsedMsProvider()
+        if (paused) {
+            if (whitelisted) {
+                val prevLast = pausedStickyWhitelistLastSeenMs
+                if (pausedStickyWhitelistSinceMs <= 0L || now < prevLast || now - prevLast > STICKY_PAUSED_FRESH_WINDOW_MS) {
+                    pausedStickyWhitelistSinceMs = now.coerceAtLeast(1L)
+                }
+                pausedStickyWhitelistLastSeenMs = now.coerceAtLeast(1L)
+            } else {
+                pausedStickyWhitelistSinceMs = 0L
+                pausedStickyWhitelistLastSeenMs = 0L
+            }
+            return false
+        }
+        pausedStickyWhitelistSinceMs = 0L
+        pausedStickyWhitelistLastSeenMs = 0L
         if (isFresh) return true
-        if (paused) return false
         if (whitelisted) return true
         return playbackActive && !isSettingsPkg
     }
@@ -114,13 +157,16 @@ internal class RuntimeAccessControlPolicy : AccessControlPolicy {
         isSystemExempt: Boolean,
         hasLauncherActivity: Boolean
     ): Boolean {
-        if (!supervisionEnabled || unlimited || inExemptWindow || recentlyVerified) return false
-        if (pkg.isNullOrEmpty() || pkg == ownPackage) return false
-        if (isSystemExempt || pkg in watchWhitelist) return false
-        return when (mode.trim()) {
+        val bypassed = !supervisionEnabled || unlimited || inExemptWindow || recentlyVerified ||
+            pkg.isNullOrEmpty() || pkg == ownPackage || isSystemExempt || pkg in watchWhitelist
+        RuntimeAppDailyLimits.noteAccessDecision(pkg, bypassed)
+        if (bypassed) return false
+        val blockedByList = when (mode.trim()) {
             MODE_BLACKLIST -> pkg in restrictedApps
             MODE_ALLOWLIST -> restrictedApps.isNotEmpty() && hasLauncherActivity && pkg !in restrictedApps
             else -> false
         }
+        if (blockedByList) return true
+        return RuntimeAppDailyLimits.isLimitReached(bridgeProvider(), pkg)
     }
 }

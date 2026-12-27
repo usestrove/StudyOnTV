@@ -8,7 +8,8 @@ const entries: Entry[] = [
   { id: 'rules-main', title: '答题换时长 / 达标自由用 / 只学习不锁屏', keywords: '题量 奖励 分钟 上限 自由用 达标 锁屏 答完奖励 过关 答题换电视', where: '怎么管' },
   { id: 'rules-rest', title: '用太久强制休息', keywords: '强制休息 护眼与免计时 护眼 休息 eye care rest', where: '怎么管' },
   { id: 'set-children', title: '孩子档案管理', keywords: '孩子 多孩 切换 密码', where: '设置 · 孩子' },
-  { id: 'set-speech-auto', title: '自动朗读题目', keywords: '自动朗读 朗读 出题朗读 语音', where: '设置 · 声音与画面' },
+  { id: 'set-speech', title: '朗读设置', keywords: '朗读 语音 发音 声音 题目 选项 答案 音色 语速 tts 引擎 deepseek azure 阿里云', where: '设置 · AI 服务' },
+  { id: 'set-speech-auto', title: '自动朗读题目', keywords: '自动朗读 朗读 出题朗读 语音', where: '规则 · 怎么答题' },
   { id: 'set-countdown', title: '显示剩余时间角标 / 倒计时角标位置', keywords: '显示剩余时间角标 倒计时角标位置 角标位置 倒计时 角标 countdown', where: '设置 · 声音与画面' },
   { id: 'set-font', title: '学习页字号', keywords: '学习页字号 字号 字体 放大 缩小 大小 看不清 font size scale', where: '设置 · 声音与画面' },
   { id: 'set-security', title: '管理密码', keywords: '密码 修改密码 重置密码 安全', where: '设置 · 设备、密码与更新' },
@@ -36,6 +37,8 @@ assert.ok(rank('电视老是被杀后台').includes('set-keepalive'), '被杀后
 assert.ok(rank('今天不管了').includes('home-unlock'), '不管了 应命中临时解锁/不限时');
 assert.ok(rank('每次看多久做几题').includes('rules-main'), '看多久做几题 应命中怎么管规则');
 assert.ok(rank('没声音不会读题').includes('set-speech-auto'), '读题 应命中自动朗读题目');
+assert.equal(rank('朗读')[0], 'set-speech', '搜朗读首条应命中完整朗读设置而非仅含自动开关项');
+assert.ok(rank('朗读').slice(0, 2).includes('set-speech-auto'), '搜朗读前两条应包含自动朗读题目');
 assert.ok(rank('错题重练').includes('adv-memory'), '错题重练 应命中自动复习与错题加练');
 
 // 2. 跳字子序列匹配

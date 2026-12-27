@@ -159,9 +159,14 @@ export function scorePanelEntry(
 
   let score = 0;
 
-  // 1. 精确与多词子串命中（最高优先级）
-  if (title.includes(qOrig) || (cqOrig && cTitle.includes(cqOrig))) score += 130;
-  else if (cq && cTitle.includes(cq)) score += 115;
+  // 1. 精确与多词子串命中（最高优先级；标题前缀命中加权，避免「朗读」被「自动朗读题目」的跨词伪同义命中反超）
+  if (title.includes(qOrig) || (cqOrig && cTitle.includes(cqOrig))) {
+    score += 130;
+    if (title.startsWith(qOrig) || (cqOrig && cTitle.startsWith(cqOrig))) score += 20;
+  } else if (cq && cTitle.includes(cq)) {
+    score += 115;
+    if (cTitle.startsWith(cq)) score += 15;
+  }
 
   if (text.includes(qOrig) || (cqOrig && cText.includes(cqOrig))) score += 75;
   else if (cq && cText.includes(cq)) score += 65;

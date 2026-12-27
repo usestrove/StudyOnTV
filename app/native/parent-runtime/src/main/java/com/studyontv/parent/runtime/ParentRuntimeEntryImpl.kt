@@ -1,12 +1,15 @@
 package com.studyontv.parent.runtime
 
 import android.app.Activity
+import android.content.Context
 import android.view.View
+import com.studyontv.parent.host.ParentActivityDelegate
 import com.studyontv.parent.host.ParentBrandGuideData
 import com.studyontv.parent.host.ParentDeviceUpgradeHint
 import com.studyontv.parent.host.ParentHostBridge
 import com.studyontv.parent.host.ParentHostEnv
 import com.studyontv.parent.host.ParentInstallParseData
+import com.studyontv.parent.host.ParentOsKernel
 import com.studyontv.parent.host.ParentPermissionSpecData
 import com.studyontv.parent.host.ParentRuntimeModule
 import org.json.JSONObject
@@ -17,12 +20,39 @@ import org.json.JSONObject
 class ParentRuntimeEntryImpl : ParentRuntimeModule {
     override val runtimeVersion: String = BuildConfig.PARENT_RUNTIME_VERSION
     override val runtimeCode: Int = BuildConfig.PARENT_RUNTIME_CODE
-    override fun hostApiVersion(): Int = BuildConfig.PARENT_HOST_API_VERSION
+    // 返回兼容下界 MIN_PARENT_HOST_API，使 parentHostApi=1 旧底座与 parentHostApi=2 新底座共用同一热更包
+    override fun hostApiVersion(): Int = BuildConfig.MIN_PARENT_HOST_API
 
+    @Volatile private var kernelAttached: Boolean = false
     @Volatile private var bridge: ParentHostBridge? = null
+    @Volatile private var appContext: Context? = null
+
+    override fun onKernelAttach(kernel: ParentOsKernel) {
+        kernelAttached = true
+        ParentOsKernelHost.attach(kernel)
+        this.bridge = kernel.bridge
+        this.appContext = kernel.appContext
+        ParentAdminUiStore.syncAsync(kernel.appContext, kernel.bridge, force = false)
+    }
+
+    override fun onKernelDetach() {
+        if (!kernelAttached) return
+        kernelAttached = false
+        ParentOsKernelHost.detach()
+    }
+
+    override fun createActivityDelegate(slot: String, activity: Activity): ParentActivityDelegate? {
+        if (!kernelAttached) return null
+        appContext = activity.applicationContext ?: activity
+        return ParentOsKernelHost.createActivityDelegate(slot, activity, runtimeVersion, apkManifestUrls()) { action, payload, devJson ->
+            handleConsoleBridge(action, payload, devJson)
+        }
+    }
 
     override fun onStart(bridge: ParentHostBridge) {
         this.bridge = bridge
+        ParentRelayEndpoint.loadCached(bridge)
+        ParentRelayEndpoint.refreshAsync(bridge, force = false)
         bridge.log("info", "ParentRuntime", "parent runtime started: ${describe(bridge.env)}")
     }
 
@@ -219,13 +249,18 @@ class ParentRuntimeEntryImpl : ParentRuntimeModule {
     }
 
     override fun createHomeOverlayView(activity: Activity, bridge: ParentHostBridge, stateJson: String): View? {
+        appContext = activity.applicationContext ?: activity
         // 旧宿主运行在内置首页时收到热更，触发一次 recreate 立即切入新版定制首页，无需重启 App
         ParentHomeRuntimeView.requestUpgradeToCustomHomeOnce(activity)
         return null
     }
 
-    override fun replaceHomeContentView(activity: Activity, bridge: ParentHostBridge): View =
-        ParentHomeRuntimeView.build(activity, bridge, runtimeVersion, apkManifestUrls())
+    override fun replaceHomeContentView(activity: Activity, bridge: ParentHostBridge): View {
+        val ctx = activity.applicationContext ?: activity
+        appContext = ctx
+        ParentAdminUiStore.syncAsync(ctx, bridge, force = false)
+        return ParentHomeRuntimeView.build(activity, bridge, runtimeVersion, apkManifestUrls())
+    }
 
     override fun shouldTriggerSilentDeviceUpdateCheck(
         deviceVersion: String,
@@ -248,6 +283,10 @@ class ParentRuntimeEntryImpl : ParentRuntimeModule {
         if (isTv) "5c78c116f305ded2cd7f34edb69a70ec" else "9fa3ea546ca7601e842e3ead0be1679c"
 
     override fun handleConsoleBridge(action: String, payloadJson: String, deviceJson: String): String? {
+        if (ParentFileExporter.isExportAction(action)) {
+            val ctx = appContext ?: return """{"ok":false,"handled":false,"error":"no_context"}"""
+            return ParentFileExporter.handleAction(ctx, action, payloadJson)
+        }
         if (action == "ping") {
             return JSONObject()
                 .put("ok", true)
@@ -261,8 +300,12 @@ class ParentRuntimeEntryImpl : ParentRuntimeModule {
             if (b.env.localOnly) return """{"ok":false,"error":"local_only"}"""
             val payload = try { JSONObject(payloadJson.ifBlank { "{}" }) } catch (_: Exception) { return """{"ok":false}""" }
             val devObj = try { JSONObject(deviceJson.ifBlank { "{}" }) } catch (_: Exception) { JSONObject() }
-            val parsed = ParentRemoteCrypto.parsePairCode(payload.optString("pairCode"))
-                ?: return """{"ok":false,"error":"invalid_pair_code"}"""
+            ParentRelayEndpoint.loadCached(b)
+            val parsed = ParentRemoteCrypto.parsePairCode(
+                payload.optString("pairCode"),
+                defaultRelayUrl = ParentRelayEndpoint.currentDefaultRelayUrl(),
+                allowEmptyRelayUrl = true
+            ) ?: return """{"ok":false,"error":"invalid_pair_code"}"""
             val keys = ParentRemoteCrypto.deriveKeys(parsed.rawKey)
             val id = devObj.optString("id").trim().ifEmpty {
                 payload.optString("deviceId").trim().ifEmpty { "remote:${keys.roomId.take(12)}" }

@@ -1,12 +1,10 @@
 package com.studyontv.tv
 
-import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.os.Build
-import android.os.PowerManager
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
@@ -14,17 +12,6 @@ import android.view.WindowManager
 import com.studyontv.host.CountdownInput
 import com.studyontv.host.GateTickInput
 import org.json.JSONObject
-
-/** 计算自上次采样以来的真实清醒流逝（min(elapsed差, uptime差) 天然剔除深睡并保留 OEM 节流期间的观看时长） */
-internal fun GateService.sampleAwakeDelta(): Pair<Long, Long> {
-    val nowElapsed = SystemClock.elapsedRealtime()
-    val nowUptime = SystemClock.uptimeMillis()
-    val deltaElapsed = (nowElapsed - lastTickElapsed).coerceAtLeast(0L)
-    val deltaUptime = (nowUptime - lastTickUptime).coerceAtLeast(0L)
-    lastTickElapsed = nowElapsed
-    lastTickUptime = nowUptime
-    return nowElapsed to minOf(deltaElapsed, deltaUptime)
-}
 
 internal fun GateService.checkForegroundImpl() {
     val (now, awakeDelta) = sampleAwakeDelta()
@@ -44,6 +31,7 @@ internal fun GateService.checkForegroundImpl() {
         settingsBlockedNow = false
         appRestrictedNow = false
         restrictedAppPackage = null
+        lockedAudioBlockedNow = false
         beatWatchImpl(false)
         updateAnchorImpl(false)
         hideAllImpl()
@@ -64,23 +52,23 @@ internal fun GateService.checkForegroundImpl() {
     if (!canOverlay) currentOverlay().hide()
     val free = status.optBoolean("free")
     val unlimited = status.optJSONObject("override")?.optString("mode") == "indefinite"
-    if (InputSupport.active || MainActivity.cameraChooserActive) {
-        wasUsing = false
+    if (InputSupport.active || AnswerInput.isSettling() || MainActivity.cameraChooserActive) {
+        wasUsing = false; lockedAudioBlockedNow = false
         beatWatchImpl(false)
         currentOverlay().suspend(); WatchAccessibilityService.suspendGate()
         countdown.hide()
         return
     }
     if (SystemSettingsGuard.active(now)) {
-        settingsBlockedNow = false; freeNow = free; wasUsing = false; beatWatchImpl(false)
+        settingsBlockedNow = false; freeNow = free; wasUsing = false; lockedAudioBlockedNow = false; beatWatchImpl(false)
         hideAllImpl(); countdown.hide()
         if (MediaPause.active) releaseMuteWithoutGateImpl("settings")
         return
     }
-    val power = getSystemService(Context.POWER_SERVICE) as PowerManager
-    val interactive = power.isInteractive
-    val locked = (getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
+    val interactive = powerInteractive()
+    val locked = keyguardLocked()
     val dispOn = displayOn()
+    if (!DeviceBridge.isTv(this) && interactive && dispOn && !locked && !shuttingDown) screenOn = true
     val awake = screenOn && dispOn && !shuttingDown && !locked &&
         (interactive || (DeviceBridge.isTv(this) && Playback.hasActive(this)))
     if (lastAwake != awake) {
@@ -94,29 +82,35 @@ internal fun GateService.checkForegroundImpl() {
     // 自家 Activity（学习页 / 家长设置 / 引导页）在前台时不计时也不拦截；
     // 但手机/平板上若检测到抖音等第三方画中画或厂商小窗正浮在学习页或桌面上方，仍需计入时长并用无障碍高层覆盖遮挡。
     val rawOwnForeground = Foreground.hasResumedActivity()
+    val ownMultiWindow = Foreground.hasMultiWindowActivity()
     val rawPkg = Foreground.current(this)
     // 不计时白名单：系统屏保、网课 App 在前台时既不扣时长，也不弹题 / 静音。
     whitelistNow = WatchWhitelist.of(DeviceRuntime.store.config())
     val rawMobileHome = !rawOwnForeground && rawPkg != null && !DeviceBridge.isTv(this) &&
         (rawPkg == launcherPackage() || Foreground.isLauncher(rawPkg)) && !launcherPlaying(rawPkg)
-    val floatingPkg = if (!DeviceBridge.isTv(this) && awake && WatchAccessibilityService.connected) {
-        val anchorPkg = when {
-            rawOwnForeground && Foreground.learningActivity() != null -> packageName
-            rawMobileHome -> rawPkg
+    val excludeCoexisting: (String) -> Boolean = { candidate ->
+        Foreground.isTransient(candidate) ||
+            Foreground.isInputMethod(this, candidate) ||
+            SystemSettingsGuard.isVendorSecurityCenter(candidate) ||
+            exempt(candidate, includeLauncher = true)
+    }
+    val splitPkg = if (ownMultiWindow && !DeviceBridge.isTv(this) && awake && WatchAccessibilityService.connected) {
+        WatchAccessibilityService.coexistingExternalPackage(this, excludeCoexisting)
+    } else null
+    val floatingPkg = if (splitPkg == null && awake && WatchAccessibilityService.connected) {
+        when {
+            !DeviceBridge.isTv(this) && rawOwnForeground && Foreground.learningActivity() != null ->
+                WatchAccessibilityService.floatingExternalPackage(this, packageName, excludeCoexisting)
+            !DeviceBridge.isTv(this) && rawMobileHome && rawPkg != null ->
+                WatchAccessibilityService.floatingExternalPackage(this, rawPkg, excludeCoexisting)
+            !rawOwnForeground && rawPkg != null && whitelistNow.contains(rawPkg) ->
+                WatchAccessibilityService.exposedExternalPackageOverAnchor(this, rawPkg, excludeCoexisting)
             else -> null
-        }
-        anchorPkg?.let { anchor ->
-            WatchAccessibilityService.floatingExternalPackage(this, anchor) { candidate ->
-                Foreground.isTransient(candidate) ||
-                    Foreground.isInputMethod(this, candidate) ||
-                    SystemSettingsGuard.isVendorSecurityCenter(candidate) ||
-                    exempt(candidate, includeLauncher = true)
-            }
         }
     } else null
     val floatingCoexist = floatingPkg != null
     val ownForeground = rawOwnForeground && !floatingCoexist
-    val pkg = floatingPkg ?: rawPkg
+    val pkg = splitPkg ?: floatingPkg ?: rawPkg
     foregroundPackage = pkg
     ownActivityForeground = ownForeground
     monitoringNow = monitoring
@@ -156,6 +150,10 @@ internal fun GateService.checkForegroundImpl() {
     val isLauncherPkg = pkg != null && (pkg == launcherPackage() || Foreground.isLauncher(pkg))
     val isLauncherPlay = pkg != null && launcherPlaying(pkg)
     val isTransientPkg = pkg != null && Foreground.isTransient(pkg)
+    if (awake && pkg != null && pkg != packageName && !isLauncherPkg && !isTransientPkg) lastNonLauncherPkg = pkg
+    val statusReason = status.getString("reason")
+    val pendingFeedback = DeviceRuntime.store.get("review_feedback").isNotEmpty()
+    val practiceMode = config.optString("playMode") == "practice"
     val isTrafficAssist = pkg != null && pkg != packageName && (pkg == launcherPackage() || isTransientPkg) &&
         config.optBoolean("trafficAssistEnabled") && PlaybackTraffic.playing(this)
     val tickDecision = RuntimeManager.withFallback {
@@ -177,22 +175,37 @@ internal fun GateService.checkForegroundImpl() {
                 free = free,
                 settingsBlocked = settingsBlocked,
                 appRestricted = appRestricted,
-                reason = status.getString("reason"),
-                pendingFeedback = DeviceRuntime.store.get("review_feedback").isNotEmpty(),
-                practiceMode = config.optString("playMode") == "practice",
+                reason = statusReason,
+                pendingFeedback = pendingFeedback,
+                practiceMode = practiceMode,
                 hasGate = GateService.hasGate()
             )
         )
     }
-    val active = tickDecision.active
-    val effectiveFree = tickDecision.effectiveFree
-    val protecting = tickDecision.protecting
+    val lockedAudio = evaluateLockedAudioImpl(
+        config, awake, monitoring, free, unlimited, inExemptWindow,
+        statusReason, pendingFeedback, practiceMode, pkg, isLauncherPkg, isTransientPkg
+    )
+    val osObserve = OsDelegateRegistry.observeGateTick(
+        this, awake, monitoring, free, DeviceBridge.isTv(this), pkg,
+        ownForeground, ownMultiWindow, floatingCoexist, statusReason, GateService.hasGate()
+    )
+    val obsPauseAudio = osObserve?.optBoolean("pauseAudio", false) == true
+    val obsCountActive = osObserve?.optBoolean("countActive", false) == true
+    val obsForceOverlay = osObserve?.optBoolean("forceOverlay", false) == true
+    val lockedPausing = lockedAudio == LockedAudioAction.PAUSE_AUDIO || obsPauseAudio
+    lockedAudioBlockedNow = lockedPausing
+    val active = tickDecision.active || lockedAudio == LockedAudioAction.COUNT || obsCountActive
+    val effectiveFree = tickDecision.effectiveFree && !lockedPausing
+    val protecting = tickDecision.protecting || obsForceOverlay
     val gateReason = tickDecision.gateReason
     freeNow = effectiveFree
     if (effectiveFree && MediaPause.active) MediaPause.releaseAll(this)
-    gateExpectedNow = tickDecision.gateExpectedNow
+    if (lockedPausing && !MediaPause.active) MediaPause.pause(this)
+    else if (!lockedPausing && !awake && !gateShownImpl() && MediaPause.active) MediaPause.releaseAll(this)
+    gateExpectedNow = tickDecision.gateExpectedNow || obsForceOverlay
     AudioController.syncLearningActivity(effectiveFree, gateExpectedNow)
-    wasUsing = tickDecision.wasUsing
+    wasUsing = tickDecision.wasUsing || lockedAudio == LockedAudioAction.COUNT || obsCountActive
     beatWatchImpl(wasUsing)
     if (tickDecision.shouldHideGate) {
         val hadGate = GateService.hasGate()
@@ -202,7 +215,7 @@ internal fun GateService.checkForegroundImpl() {
     // 白名单即时生效 / 大人豁免 / 新一天免费额度到账 / 每日达标自由使用时，主动收起先前弹出的全屏学习页。
     val rememberedPkg = GateService.rememberedActive()
     val underlyingWhitelisted = rememberedPkg != null && whitelistNow.contains(rememberedPkg)
-    val gateActivity = Foreground.learningActivity() as? GateActivity
+    val gateActivity = Foreground.resumedActivity() as? GateActivity
     if (gateActivity != null && GatePresentation.shouldAutoDismissGateActivity(
             awake = awake,
             gateExpected = gateExpectedNow,
@@ -218,38 +231,14 @@ internal fun GateService.checkForegroundImpl() {
     }
     // #162：无障碍按键过滤只在学习页真的要拦 Home / 任务键时打开，避免影响厂商系统音量条
     try { WatchAccessibilityService.setHomeFilter(LearningNavigation.shouldBlockHome()) } catch (_: Exception) { }
-    val snapshot = "reason=$gateReason free=$free awake=$awake screen=$screenOn inter=$interactive lock=$locked disp=$dispOn monitoring=$monitoring own=$ownForeground pkg=$pkg cls=${pkg?.let { Foreground.currentClass(it) }} active=$active gate=${GateService.hasGate()} overlay=$canOverlay mute=${MediaPause.active} failures=$gateFailures${if (floatingCoexist) " float=true" else ""}"
+    val snapshot = "reason=$gateReason free=$free awake=$awake screen=$screenOn inter=$interactive lock=$locked disp=$dispOn monitoring=$monitoring own=$ownForeground pkg=$pkg cls=${pkg?.let { Foreground.currentClass(it) }} active=$active gate=${GateService.hasGate()} overlay=$canOverlay mute=${MediaPause.active} failures=$gateFailures${if (floatingCoexist) " float=true" else ""}${if (ownMultiWindow) " multiWin=true" else ""}${if (lockedAudio != LockedAudioAction.NONE) " lockedAudio=${lockedAudio.name.lowercase()}" else ""}"
     if (snapshot != lastDiag) { lastDiag = snapshot; Diag.info("Gate", snapshot) }
     val state = GateTickState(now, free, awake, screenOn, monitoring, canOverlay, ownForeground, pkg,
-        gateExpectedNow, gateReason, settingsBlocked, active, protecting, floatingCoexist)
+        gateExpectedNow, gateReason, settingsBlocked, active, protecting, floatingCoexist, ownMultiWindow)
     ensureGateVisibleImpl(state)
     // #110：静音必须由「真的弹出来了」背书——弹窗失败或被收起后立刻解除静音
     if (MediaPause.active && !muteBackedByVisibleGateImpl()) releaseMuteWithoutGateImpl("foreground")
     updateCountdownImpl(status, state)
-}
-
-/** 观看计时心跳（#148）：计时中每 5 秒同步落盘一次，停止时立即写 inactive。 */
-internal fun GateService.beatWatchImpl(counting: Boolean) {
-    val now = SystemClock.elapsedRealtime()
-    if (!WatchGap.beatDue(lastBeatAt, now, counting, alreadyInactive = !beatCounting && lastBeatAt > 0)) return
-    lastBeatAt = now
-    beatCounting = counting
-    Prefs.setWatchBeat(this, Prefs.WatchBeat(counting, System.currentTimeMillis(), now, SystemClock.uptimeMillis()))
-}
-
-/** 上次进程没走正常退出时，把被杀期间醒着的时间补扣回来（#148）。 */
-internal fun GateService.recoverWatchGapImpl() {
-    val beat = Prefs.watchBeat(this) ?: return
-    Prefs.clearWatchBeat(this)
-    lastBeatAt = 0L
-    beatCounting = false
-    if (!beat.active) return
-    val power = getSystemService(Context.POWER_SERVICE) as PowerManager
-    if (!power.isInteractive) return
-    val gap = WatchGap.recoverMs(beat.elapsed, beat.uptime, SystemClock.elapsedRealtime(), SystemClock.uptimeMillis())
-    if (gap <= 0L) return
-    DeviceRuntime.learning.consumeRecovered(gap)
-    Diag.warn("Gate", "进程被杀期间补算观看时长 ${gap / 1000} 秒（上次心跳 ${(System.currentTimeMillis() - beat.at) / 1000} 秒前）")
 }
 
 /** 确保 Gate 真的被弹出来（issue #110 / #122 / ST-002 / ST-101）。 */
@@ -304,21 +293,22 @@ internal fun GateService.ensureGateVisibleImpl(state: GateTickState) {
         return
     }
     // 关机态或遥控器电源键退让宽限期内禁止拉起全屏页或覆盖层（ST-002 / #143）
-    val power = getSystemService(Context.POWER_SERVICE) as PowerManager
-    if (!GatePresentation.fullscreenLaunchAllowed(power.isInteractive, screenOn, shuttingDown, now, powerExitUntil)) {
+    if (!GatePresentation.fullscreenLaunchAllowed(powerInteractive(fallback = false), screenOn, shuttingDown, now, powerExitUntil)) {
         return
     }
     val shouldShow = (protecting || settingsBlocked) && gateReason.isNotEmpty()
     val forcedFullscreen = DeviceRuntime.store.config().optBoolean("forceFullscreenGate", false)
-    val preferFullscreen = !state.floatingCoexist && GatePresentation.preferFullscreen(
-        forcedFullscreen, OverlayAccess.probeOnly(this), MediaPause.lastPauseHadAudio)
+    val legacySdkFullscreen = Build.VERSION.SDK_INT < 26
+    // 分屏或小窗态下拉起 GateActivity 仍会被系统塞回半屏，必须强制走覆盖整块物理屏的悬浮层压住另一半应用
+    val preferFullscreen = !state.floatingCoexist && !state.ownMultiWindow && (legacySdkFullscreen || GatePresentation.preferFullscreen(
+        forcedFullscreen, OverlayAccess.probeOnly(this), MediaPause.lastPauseHadAudio))
     val fullscreenCooldown = GatePresentation.fullscreenCooldownMs(DeviceBridge.isTv(this))
     when (GatePresentation.fullscreenDecision(
         preferFullscreen, shouldShow, now, lastGate, lastFullscreenAt, fullscreenConfirmed, fullscreenCooldown
     )) {
         GatePresentation.FullscreenDecision.WAIT_COOLDOWN -> return
         GatePresentation.FullscreenDecision.LAUNCH_FULLSCREEN -> {
-            if (openFullscreenGateImpl(gateReason, forcedFullscreen)) {
+            if (openFullscreenGateImpl(gateReason, forcedFullscreen, legacySdkFullscreen)) {
                 lastFullscreenAt = now
                 lastGate = now
                 fullscreenConfirmed = false
@@ -335,7 +325,7 @@ internal fun GateService.ensureGateVisibleImpl(state: GateTickState) {
     // SDK < 26 老盒子悬浮 WebView 易黑屏，优先走全屏 Activity；其余按无障碍覆盖层 → 悬浮 WebView。
     // 当学习页已在底层且检测到画中画/厂商小窗同屏时，只用无障碍最高层覆盖（避免与学习页 setHideOverlayWindows 冲突）。
     val shown = try {
-        if (Build.VERSION.SDK_INT < 26) false
+        if (Build.VERSION.SDK_INT < 26 && !state.ownMultiWindow) false
         else if (state.floatingCoexist && Foreground.learningActivity() != null) WatchAccessibilityService.showGate(gateReason)
         else if (canOverlay) WatchAccessibilityService.showGate(gateReason) || overlay.show(gateReason)
         else WatchAccessibilityService.showGate(gateReason)
@@ -361,20 +351,23 @@ internal fun GateService.ensureGateVisibleImpl(state: GateTickState) {
     if (Foreground.learningActivity() == null) fallbackToActivityImpl(now, gateReason)
 }
 
-/** 主动改用全屏学习页展示 Gate（#122 海信 VIDAA）。 */
-internal fun GateService.openFullscreenGateImpl(gateReason: String, forced: Boolean): Boolean = try {
+/** 主动改用全屏学习页展示 Gate（#122 海信 VIDAA；Android 7 及以下老盒子避免走失败分支刷降级通知）。 */
+internal fun GateService.openFullscreenGateImpl(gateReason: String, forced: Boolean, legacySdk: Boolean = false): Boolean = try {
     val now = SystemClock.elapsedRealtime()
-    val power = getSystemService(Context.POWER_SERVICE) as PowerManager
-    if (!GatePresentation.fullscreenLaunchAllowed(power.isInteractive, screenOn, shuttingDown, now, powerExitUntil)) {
-        Diag.info("Gate", "跳过全屏学习页拉起（关机或电源键退让期 interactive=${power.isInteractive} screenOn=$screenOn shuttingDown=$shuttingDown）")
+    val interactive = powerInteractive(fallback = false)
+    if (!GatePresentation.fullscreenLaunchAllowed(interactive, screenOn, shuttingDown, now, powerExitUntil)) {
+        Diag.info("Gate", "跳过全屏学习页拉起（关机或电源键退让期 interactive=$interactive screenOn=$screenOn shuttingDown=$shuttingDown）")
         false
     } else {
         lastFallbackActivityAt = now
         startActivity(Intent(this, GateActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra("reason", gateReason))
-        Diag.info("Gate", if (forced) "家长已开启强制全屏学习页，跳过悬浮窗 reason=$gateReason"
-        else "悬浮窗可能被视频层压住（探针权限+正在播放视频），改用全屏学习页 reason=$gateReason")
+        Diag.info("Gate", when {
+            forced -> "家长已开启强制全屏学习页，跳过悬浮窗 reason=$gateReason"
+            legacySdk -> "Android 7 及以下系统改用全屏学习页 reason=$gateReason"
+            else -> "悬浮窗可能被视频层压住（探针权限+正在播放视频），改用全屏学习页 reason=$gateReason"
+        })
         true
     }
 } catch (e: Exception) {
@@ -410,7 +403,7 @@ internal fun GateService.gateShownImpl(): Boolean = GatePresentation.gateVisible
     gateExpected = gateExpectedNow,
     fallbackPending = lastFallbackActivityAt > 0 && SystemClock.elapsedRealtime() - lastFallbackActivityAt < GatePresentation.FALLBACK_GRACE_MS)
 
-internal fun GateService.muteBackedByVisibleGateImpl(): Boolean = AudioController.allowed(gateShownImpl(), freeNow)
+internal fun GateService.muteBackedByVisibleGateImpl(): Boolean = AudioController.allowed(gateShownImpl() || lockedAudioBlockedNow, freeNow)
 
 internal fun GateService.releaseMuteWithoutGateImpl(source: String) =
     AudioController.releaseWithoutGate(this, source, gate = GateService.hasGate(), visible = currentOverlay().verifiedVisible,
@@ -480,7 +473,7 @@ internal fun GateService.runMediaTickImpl() {
     try { BankAutomation.tick(DeviceRuntime.store) } catch (_: Exception) { }
     try { DailyReportWebhook.tick(this, DeviceRuntime.store) } catch (_: Exception) { }
     // #110：只有 Gate 真的在屏幕上才持续静音；否则立即解除，不能让「静音了但没弹窗」卡住。
-    if (MediaPause.active && !InputSupport.active) {
+    if (MediaPause.active && !InputSupport.active && !AnswerInput.isSettling()) {
         if (muteBackedByVisibleGateImpl()) MediaPause.enforce(this)
         else releaseMuteWithoutGateImpl("media")
     } else if (!MediaPause.active) {

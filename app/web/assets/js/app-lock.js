@@ -14,12 +14,11 @@
     app.show('lock'); state.round = null; app.clearRound();
     if (reason === 'feedback') { app.start(); return; }
     if (reason === 'rest') {
-      app.icon($('lockIcon'), 'clock'); $('lockTitle').textContent = T('lock.restTitle');
+      $('lockTitle').textContent = T('lock.restTitle');
       $('lockDesc').textContent = T('lock.restDesc', { minutes: Math.ceil((state.learning.restSeconds || 0) / 60) });
       $('lockNote').textContent = T('lock.restNote'); $('lockActions').innerHTML = ''; app.focusDefault(); return;
     }
     if (reason === 'settings') {
-      app.icon($('lockIcon'), 'hourglass');
       $('lockTitle').textContent = T('lock.settingsTitle');
       $('lockDesc').textContent = T('lock.settingsDesc');
       $('lockNote').textContent = '';
@@ -29,10 +28,18 @@
       app.focusDefault(); return;
     }
     if (reason === 'app_restricted') {
-      var appName = state.restrictedApp && state.restrictedApp.name ? state.restrictedApp.name : '';
-      app.icon($('lockIcon'), 'lock');
-      $('lockTitle').textContent = T('lock.appRestrictedTitle');
-      $('lockDesc').textContent = appName ? T('lock.appRestrictedDescNamed', { app: appName }) : T('lock.appRestrictedDesc');
+      var restricted = state.restrictedApp || {};
+      var appName = restricted.name ? restricted.name : '';
+      if (restricted.reason === 'daily_limit') {
+        var limitMin = Number(restricted.limitMinutes) || 0;
+        $('lockTitle').textContent = T('lock.appLimitTitle');
+        $('lockDesc').textContent = appName && limitMin > 0
+          ? T('lock.appLimitDescNamed', { app: appName, minutes: limitMin })
+          : T('lock.appLimitDesc');
+      } else {
+        $('lockTitle').textContent = T('lock.appRestrictedTitle');
+        $('lockDesc').textContent = appName ? T('lock.appRestrictedDescNamed', { app: appName }) : T('lock.appRestrictedDesc');
+      }
       $('lockNote').textContent = '';
       $('lockActions').innerHTML = '<button class="btn btn-primary focusable" data-action="go-home">' + T('lock.goHome') + '</button>';
       appendUnlockButton();
@@ -40,7 +47,6 @@
     }
     if (reason === 'locked') {
       var ov = state.learning.override || {};
-      app.icon($('lockIcon'), 'lock');
       $('lockTitle').textContent = T('lock.pausedTitle');
       $('lockDesc').textContent = ov.remainingSeconds > 0 ? T('lock.pausedAutoResume', { left: app.left2(ov.remainingSeconds) }) : T('lock.pausedAskParent');
       $('lockNote').textContent = '';
@@ -48,7 +54,6 @@
       appendUnlockButton();
       app.focusDefault(); return;
     }
-    app.icon($('lockIcon'), reason === 'schedule' ? 'clock' : 'hourglass');
     $('lockTitle').textContent = reason === 'schedule' ? T('lock.scheduleTitle') : reason === 'rounds' ? T('lock.roundsTitle') : reason === 'quota' ? T('lock.quotaTitle') : T('lock.timeupTitle');
     var when = '';
     if (state.learning.nextAvailableAt) {

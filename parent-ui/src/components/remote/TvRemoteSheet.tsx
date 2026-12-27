@@ -277,7 +277,15 @@ export default function TvRemoteSheet({
             </div>
           )}
 
-          {tab === 'screen' && <TvRemoteScreenTab connected={connected} active={open && tab === 'screen'} />}
+          {tab === 'screen' && (
+            <TvRemoteScreenTab
+              connected={connected}
+              active={open && tab === 'screen'}
+              foregroundApp={st?.foregroundApp || ''}
+              onRefreshStatus={() => void statusQuery.refetch()}
+              onForceStop={(pkg, name) => void runAction('force-stop', pkg, t('remote.t046', { p1: name }))}
+            />
+          )}
 
           {tab === 'apps' && (
             <TvRemoteAppsTab

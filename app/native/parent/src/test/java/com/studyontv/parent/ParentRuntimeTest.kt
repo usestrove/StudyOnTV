@@ -8,7 +8,11 @@ import com.studyontv.parent.host.ParentHostWebSocketListener
 import com.studyontv.parent.host.ParentInstallParseData
 import com.studyontv.parent.host.ParentRuntimeModule
 import com.studyontv.parent.runtime.LanDeviceUpgrader
+import com.studyontv.parent.runtime.ParentFileExporter
 import com.studyontv.parent.runtime.ParentHomeRuntimeView
+import com.studyontv.parent.runtime.ParentRemoteCrypto
+import com.studyontv.parent.runtime.ParentRemoteFileChooser
+import com.studyontv.parent.runtime.ParentRemoteTunnel
 import com.studyontv.parent.runtime.ParentRuntimeEntryImpl
 import com.studyontv.parent.runtime.TargetApkPreloader
 import org.junit.Assert.assertEquals
@@ -743,5 +747,87 @@ class ParentRuntimeTest {
         } finally {
             workDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun homeAndRemoteDeviceListsKeepStableOrderAcrossRepeatedProbes() {
+        val existing = listOf(
+            ParentHomeRuntimeView.SavedDev("tv-1", "家里电视", "192.168.31.10", 8099, "http", "0.7.5", true, 349, false, 100L),
+            ParentHomeRuntimeView.SavedDev("mob-2", "我的手机", "192.168.31.11", 8099, "http", "0.6.7", false, 357, false, 200L),
+            ParentHomeRuntimeView.SavedDev("pad-3", "小米平板", "192.168.31.12", 8099, "http", "0.7.4", false, 417, false, 300L)
+        )
+        val afterHit2 = ParentHomeRuntimeView.mergeDevicesStable(
+            existing,
+            listOf(existing[1].copy(lastSeenAt = 10_000L, version = "0.7.5"))
+        )
+        assertEquals(listOf("tv-1", "mob-2", "pad-3"), afterHit2.map { it.id })
+        val afterHit1 = ParentHomeRuntimeView.mergeDevicesStable(
+            afterHit2,
+            listOf(existing[0].copy(lastSeenAt = 10_500L))
+        )
+        assertEquals(listOf("tv-1", "mob-2", "pad-3"), afterHit1.map { it.id })
+
+        // 远程设备探测刷新在线状态时原地更新，不把后回包的设备顶到第一条
+        val kv = mutableMapOf<String, String>()
+        val bridge = object : ParentHostBridge {
+            override val env = ParentHostEnv("0.7.6", 85, localOnly = false, debug = true)
+            override fun log(level: String, tag: String, message: String) {}
+            override fun kvGet(key: String): String = kv[key].orEmpty()
+            override fun kvSet(key: String, value: String): Boolean { kv[key] = value; return true }
+        }
+        val codeA = "sotv1:${ParentRemoteCrypto.encodeBase64Url(ByteArray(32) { (it + 1).toByte() })}@wss://relay.example.com/ws"
+        val codeB = "sotv1:${ParentRemoteCrypto.encodeBase64Url(ByteArray(32) { (it + 65).toByte() })}@wss://relay.example.com/ws"
+        val parsedA = ParentRemoteCrypto.parsePairCode(codeA)!!
+        val parsedB = ParentRemoteCrypto.parsePairCode(codeB)!!
+        val roomA = ParentRemoteCrypto.deriveKeys(parsedA.rawKey).roomId
+        val roomB = ParentRemoteCrypto.deriveKeys(parsedB.rawKey).roomId
+        val devA = ParentRemoteTunnel.RemoteDevice("rem-a", "电视A", parsedA.normalizedCode, parsedA.relayUrl, roomA, "0.7.5", true, 100, 100L)
+        val devB = ParentRemoteTunnel.RemoteDevice("rem-b", "平板B", parsedB.normalizedCode, parsedB.relayUrl, roomB, "0.7.5", false, 200, 200L)
+        ParentRemoteTunnel.saveOrUpdate(bridge, devA)
+        val both = ParentRemoteTunnel.saveOrUpdate(bridge, devB)
+        assertEquals(listOf("rem-a", "rem-b"), both.map { it.id })
+        val afterProbeB = ParentRemoteTunnel.saveOrUpdate(bridge, devB.copy(lastSeenAt = 9_999L, questions = 201))
+        assertEquals(listOf("rem-a", "rem-b"), afterProbeB.map { it.id })
+        assertEquals(201, afterProbeB[1].questions)
+    }
+
+    @Test
+    fun exportFileSecuritySanitizesPathTraversalAndResolvesWeChatSafeShareMime() {
+        assertTrue(ParentApkProvider.isSafeExportFileName("studyontv-logs-20261223-2100.zip"))
+        assertTrue(ParentApkProvider.isSafeExportFileName("wrong-questions-小明-语文-20261223.md"))
+        assertFalse(ParentApkProvider.isSafeExportFileName("../evil.zip"))
+        assertFalse(ParentApkProvider.isSafeExportFileName("sub/file.json"))
+        assertFalse(ParentApkProvider.isSafeExportFileName(".hidden.json"))
+        assertFalse(ParentApkProvider.isSafeExportFileName("payload.apk"))
+        assertFalse(ParentApkProvider.isSafeExportFileName("bad\u0000name.zip"))
+
+        assertEquals("secret.zip", ParentFileExporter.sanitizeFileName("../../secret.zip"))
+        assertEquals("payload.txt", ParentFileExporter.sanitizeFileName("payload.apk"))
+        assertEquals("wrong-questions-小明.md", ParentFileExporter.sanitizeFileName("wrong-questions-小明.md"))
+        assertEquals("application/zip", ParentFileExporter.resolveShareMime("a.zip"))
+        assertEquals("image/jpeg", ParentFileExporter.resolveShareMime("shot.jpg"))
+        assertEquals("application/octet-stream", ParentFileExporter.resolveShareMime("backup.json"))
+        assertEquals("application/octet-stream", ParentFileExporter.resolveShareMime("wrong.md"))
+        assertEquals("application/octet-stream", ParentFileExporter.resolveMediaStoreMime("wrong.md"))
+    }
+
+    @Test
+    fun remoteFileChooserResolvesBroadMimeForDocumentsAndHandlesEmptyCancel() {
+        assertEquals("*/*", ParentRemoteFileChooser.resolveFileChooserMimeType(null))
+        assertEquals("*/*", ParentRemoteFileChooser.resolveFileChooserMimeType(emptyArray()))
+        assertEquals(
+            "*/*",
+            ParentRemoteFileChooser.resolveFileChooserMimeType(arrayOf(".json", ".docx", ".pdf", ".txt", "application/json"))
+        )
+        assertEquals(
+            "*/*",
+            ParentRemoteFileChooser.resolveFileChooserMimeType(arrayOf("image/*", ".json"))
+        )
+        assertEquals("image/*", ParentRemoteFileChooser.resolveFileChooserMimeType(arrayOf("image/*", ".svg", "image/svg+xml")))
+        assertEquals("audio/*", ParentRemoteFileChooser.resolveFileChooserMimeType(arrayOf(".mp3", "audio/wav")))
+        assertEquals("video/*", ParentRemoteFileChooser.resolveFileChooserMimeType(arrayOf("video/mp4", ".webm")))
+
+        assertNull(ParentRemoteFileChooser.extractSelectedUris(android.app.Activity.RESULT_CANCELED, null))
+        assertNull(ParentRemoteFileChooser.extractSelectedUris(android.app.Activity.RESULT_OK, null))
     }
 }
