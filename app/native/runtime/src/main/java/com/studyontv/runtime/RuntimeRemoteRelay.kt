@@ -91,6 +91,10 @@ object RuntimeRemoteRelay {
     private var heartbeatTask: ScheduledFuture<*>? = null
 
     fun start(hostBridge: HostBridge) {
+        // 提前加载断线重连与探测任务类，避免热更替换旧包后后台回调才首次加载匿名 Lambda 触发 NoClassDefFoundError
+        ReconnectTask::class.java
+        RefreshEndpointTask::class.java
+        InternetCheckTask::class.java
         synchronized(lock) {
             bridge = hostBridge
             if (scheduler == null || scheduler?.isShutdown == true) {
@@ -373,34 +377,42 @@ object RuntimeRemoteRelay {
         val wsReady = java.util.concurrent.CountDownLatch(1)
         val listener = object : HostWebSocketListener {
             override fun onOpen() {
-                try { wsReady.await(3, TimeUnit.SECONDS) } catch (_: InterruptedException) { return }
-                if (generation.get() != gen) return
-                lastActivityAt = System.currentTimeMillis()
-                val reg = JSONObject()
-                    .put("t", "reg")
-                    .put("role", "device")
-                    .put("room", keys.roomId)
-                    .put("devAuth", keys.devAuth)
-                    .put("parAuthHash", keys.parAuthHash)
-                    .put("pub", ecdh.publicKeyBase64)
-                    .toString()
-                activeWs?.sendText(reg)
+                try {
+                    try { wsReady.await(3, TimeUnit.SECONDS) } catch (_: InterruptedException) { return }
+                    if (generation.get() != gen) return
+                    lastActivityAt = System.currentTimeMillis()
+                    val reg = JSONObject()
+                        .put("t", "reg")
+                        .put("role", "device")
+                        .put("room", keys.roomId)
+                        .put("devAuth", keys.devAuth)
+                        .put("parAuthHash", keys.parAuthHash)
+                        .put("pub", ecdh.publicKeyBase64)
+                        .toString()
+                    activeWs?.sendText(reg)
+                } catch (_: Throwable) { }
             }
 
             override fun onText(text: String) {
-                if (generation.get() != gen) return
-                lastActivityAt = System.currentTimeMillis()
-                handleWireText(gen, keys, ecdh, text)
+                try {
+                    if (generation.get() != gen) return
+                    lastActivityAt = System.currentTimeMillis()
+                    handleWireText(gen, keys, ecdh, text)
+                } catch (_: Throwable) { }
             }
 
             override fun onClosed(code: Int, reason: String) {
-                if (generation.get() != gen) return
-                onSocketLost(gen, if (code == 4001) "连接已被新会话接管" else reason.ifBlank { "连接已断开" })
+                try {
+                    if (generation.get() != gen) return
+                    onSocketLost(gen, if (code == 4001) "连接已被新会话接管" else reason.ifBlank { "连接已断开" })
+                } catch (_: Throwable) { }
             }
 
             override fun onFailure(message: String) {
-                if (generation.get() != gen) return
-                onSocketLost(gen, message.take(120))
+                try {
+                    if (generation.get() != gen) return
+                    onSocketLost(gen, message.take(120))
+                } catch (_: Throwable) { }
             }
         }
         val ws = hostBridge.openWebSocket(relayUrl, "{}", listener)
@@ -546,16 +558,28 @@ object RuntimeRemoteRelay {
         if (currentBridge != null && !currentBridge.env.localOnly && !workerPool.isShutdown &&
             RelayEndpointConfig.isOfficialUrl(config.relayUrl, config.customUrl)
         ) {
-            workerPool.execute {
-                if (RelayEndpointConfig.refresh(currentBridge, force = true)) {
-                    onEndpointRefreshed(currentBridge)
-                }
-            }
+            try { workerPool.execute(RefreshEndpointTask(currentBridge)) } catch (_: Throwable) { }
         }
         val checkBridge = needInternetCheck
         if (checkBridge != null && !workerPool.isShutdown) {
-            workerPool.execute {
-                if (checkGeneralInternet(checkBridge)) {
+            try { workerPool.execute(InternetCheckTask(checkBridge, gen)) } catch (_: Throwable) { }
+        }
+    }
+
+    private class RefreshEndpointTask(private val hostBridge: HostBridge) : Runnable {
+        override fun run() {
+            try {
+                if (RelayEndpointConfig.refresh(hostBridge, force = true)) {
+                    onEndpointRefreshed(hostBridge)
+                }
+            } catch (_: Throwable) { }
+        }
+    }
+
+    private class InternetCheckTask(private val hostBridge: HostBridge, private val gen: Long) : Runnable {
+        override fun run() {
+            try {
+                if (checkGeneralInternet(hostBridge)) {
                     synchronized(lock) {
                         if (generation.get() == gen && config.enabled && config.everConnected && connectedAt == 0L) {
                             state = "error"
@@ -563,7 +587,19 @@ object RuntimeRemoteRelay {
                         }
                     }
                 }
-            }
+            } catch (_: Throwable) { }
+        }
+    }
+
+    private class ReconnectTask(private val expectedGen: Long) : Runnable {
+        override fun run() {
+            try {
+                synchronized(lock) {
+                    if (generation.get() == expectedGen && config.enabled && bridge?.env?.localOnly == false) {
+                        connectLocked(resetBackoff = false)
+                    }
+                }
+            } catch (_: Throwable) { }
         }
     }
 
@@ -576,13 +612,13 @@ object RuntimeRemoteRelay {
         }
         val computed = cur.toLong()
         val delay = if (minDelaySec > computed) minDelaySec else computed
-        reconnectTask = scheduler?.schedule({
-            synchronized(lock) {
-                if (generation.get() == expectedGen && config.enabled && bridge?.env?.localOnly == false) {
-                    connectLocked(resetBackoff = false)
-                }
-            }
-        }, delay, TimeUnit.SECONDS)
+        val sched = scheduler ?: return
+        if (sched.isShutdown) return
+        reconnectTask = try {
+            sched.schedule(ReconnectTask(expectedGen), delay, TimeUnit.SECONDS)
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun handleWireText(

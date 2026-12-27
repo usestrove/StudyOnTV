@@ -35,15 +35,19 @@ class RuntimeAppDailyLimitsTest {
         override fun hideGates() {}
         override fun refreshGateNow() { refreshCount++ }
 
-        override fun kvGet(key: String, childScoped: Boolean): String =
-            kv[if (childScoped) "$activeChild:$key" else key].orEmpty()
+        override fun kvGet(key: String, childScoped: Boolean): String {
+            if (!isValidRuntimeKvKey(key)) return ""
+            return kv[if (childScoped) "$activeChild:$key" else key].orEmpty()
+        }
 
         override fun kvSet(key: String, value: String, childScoped: Boolean): Boolean {
+            if (!isValidRuntimeKvKey(key)) return false
             kv[if (childScoped) "$activeChild:$key" else key] = value
             return true
         }
 
         override fun kvRemove(key: String, childScoped: Boolean): Boolean {
+            if (!isValidRuntimeKvKey(key)) return false
             kv.remove(if (childScoped) "$activeChild:$key" else key)
             return true
         }
@@ -278,7 +282,28 @@ class RuntimeAppDailyLimitsTest {
         )!!
         assertEquals(60, JSONObject(parentState.jsonBody).getJSONObject("appUsageToday").getInt("com.netease.party"))
 
+        // 若全屏 GateActivity 占前台清空了宿主 restrictedApp，携带 restricted=1 查询仍须返回 daily_limit 详情
+        bridge.restrictedApp = null
+        val fullscreenState = entry.lan.interceptApi(
+            RuntimeApiRequest("GET", "/api/state", mapOf("restricted" to "1"), "", isParent = false, isDevice = true, isLocal = true)
+        )!!
+        val fsRa = JSONObject(fullscreenState.jsonBody).getJSONObject("restrictedApp")
+        assertEquals("com.netease.party", fsRa.getString("package"))
+        assertEquals("daily_limit", fsRa.getString("reason"))
+        assertEquals(1, fsRa.getInt("limitMinutes"))
+
+        // 家长提高限额后，restricted=1 自动不再返回受限信息，允许全屏拦截页退出
+        val raisePut = entry.lan.interceptApi(
+            RuntimeApiRequest("PUT", "/api/config", emptyMap(), """{"appDailyLimits":{"com.netease.party":5}}""", isParent = true, isDevice = false, isLocal = true)
+        )!!
+        assertEquals(200, raisePut.statusCode)
+        val afterRaise = entry.lan.interceptApi(
+            RuntimeApiRequest("GET", "/api/state", mapOf("restricted" to "1"), "", isParent = false, isDevice = true, isLocal = true)
+        )!!
+        assertFalse(JSONObject(afterRaise.jsonBody).has("restrictedApp"))
+
         // 若该应用同时也在黑名单内，黑名单优先，不误标为 daily_limit
+        bridge.restrictedApp = JSONObject().put("package", "com.netease.party").put("name", "蛋仔派对")
         bridge.hostConfig.put("appAccessMode", "blacklist").put("restrictedApps", JSONArray().put("com.netease.party"))
         val blacklistState = entry.lan.interceptApi(
             RuntimeApiRequest("GET", "/api/learning/state", emptyMap(), "", isParent = false, isDevice = true, isLocal = true)

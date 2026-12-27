@@ -75,7 +75,7 @@
           return;
         }
       }
-      if (!state.settingsGate && hash.indexOf('#/lock') !== 0 && !state.learning.awaitingReview && !state.learning.autoFeedbackPending &&
+      if (!state.settingsGate && hash.indexOf('#/lock') !== 0 &&
           (state.children || []).length > 1 && !state.chosen) {
         app.chooseChild();
         return;
@@ -98,7 +98,9 @@
       if (app.pollDictation) app.pollDictation(true);
       return;
     }
-    if (hash.indexOf('#/pair') === 0 || ((state.settingsGate || hash.indexOf('reason=settings') >= 0) && app.isSettingsLockActive())) {
+    if (hash.indexOf('#/pair') === 0 ||
+        ((state.settingsGate || hash.indexOf('reason=settings') >= 0) && app.isSettingsLockActive()) ||
+        state.restrictedGate || hash.indexOf('reason=app_restricted') >= 0) {
       route(true);
       return;
     }
@@ -112,6 +114,7 @@
     var prevOvKey = app.overrideKey(state.learning);
     var prevAwaiting = !!state.learning.awaitingReview;
     var prevChild = state.activeChild || '';
+    var prevSessionToken = state.sessionToken || '';
     app.loadState(function (error) {
       if (error) return;
       if (state.screen !== 'quiz' || !state.round) return;
@@ -127,7 +130,9 @@
         app.lock(settingsBlocked ? 'settings' : reason);
         return;
       }
+      var sessionChanged = !!(prevSessionToken && state.sessionToken && prevSessionToken !== state.sessionToken && (state.children || []).length > 1);
       var invalidated =
+        sessionChanged ||
         prevQuizGen !== (state.learning.quizGeneration || 0) ||
         prevPure !== app.isPureStudyMode() ||
         (prevChild && state.activeChild && prevChild !== state.activeChild) ||
@@ -137,7 +142,7 @@
       if (invalidated) {
         app.clearNextTimer(); state.busy = false; state.awaiting = false; state.reviewed = false;
         state.round = null; app.clearRound(); app.hideFeedback();
-        if (prevFree && !state.learning.free && (state.children || []).length > 1 && !state.learning.activeRoundId) state.chosen = false;
+        if (sessionChanged || (prevFree && !state.learning.free && (state.children || []).length > 1 && !state.learning.activeRoundId)) state.chosen = false;
         route(true);
       }
     });
@@ -305,8 +310,15 @@
       if (app.isPinModalOpen()) { app.closePinModal(); return; }
       if (app.handleDictationBack && app.handleDictationBack()) return;
       if (state.screen === 'pair') { app.nativeCall('backToQuiz'); return; }
-      if (!state.choosingChild && (state.screen === 'quiz' || (state.screen === 'lock' && state.lockReason !== 'settings')) && app.isHubAvailable()) {
+      if (!state.choosingChild && (state.screen === 'quiz' || (state.screen === 'lock' && state.lockReason !== 'settings' && state.lockReason !== 'app_restricted')) && app.isHubAvailable()) {
         app.renderHub();
+        return;
+      }
+      if (!state.choosingChild && app.hasMultipleChildren && app.hasMultipleChildren() &&
+          (state.screen === 'quiz' || (state.screen === 'lock' && state.lockReason !== 'settings' && state.lockReason !== 'app_restricted'))) {
+        state.chosen = false;
+        if (app.clearRound) app.clearRound();
+        app.chooseChild();
         return;
       }
       if (app.isPureStudyMode() || state.learning.canExit === true) app.nativeCall('exitToLauncher');

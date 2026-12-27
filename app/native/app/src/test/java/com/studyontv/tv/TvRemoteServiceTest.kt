@@ -1,5 +1,11 @@
 package com.studyontv.tv
 
+import com.studyontv.host.HostBridge
+import com.studyontv.host.HostEnv
+import com.studyontv.host.RuntimeApiRequest
+import com.studyontv.runtime.RuntimeAdbTools
+import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -21,7 +27,9 @@ class TvRemoteServiceTest {
             "POST" to "/api/tv-remote/swipe",
             "POST" to "/api/tv-remote/text",
             "POST" to "/api/tv-remote/action",
-            "GET" to "/api/tv-remote/screenshot"
+            "GET" to "/api/tv-remote/screenshot",
+            "POST" to "/api/tv-remote/shell",
+            "POST" to "/api/update/install-adb"
         )
         for ((method, path) in routes) {
             assertEquals("unauth $method $path", 401, LanServer.checkApiAccess(method, path, false, false, null)?.first)
@@ -50,15 +58,60 @@ class TvRemoteServiceTest {
     }
 
     @Test
-    fun `local adb keypair formats valid AOSP pubkey and signs 20-byte token`() {
+    fun `runtime adb tools validates shell bounds, quotes install path, enforces auth and host kernel guard`() {
+        assertEquals("pm list packages", RuntimeAdbTools.validateShellCommand("  pm list packages\r\n"))
+        assertTrue(runCatching { RuntimeAdbTools.validateShellCommand("   ") }.isFailure)
+        assertTrue(runCatching { RuntimeAdbTools.validateShellCommand("a".repeat(2001)) }.isFailure)
+        assertTrue(runCatching { RuntimeAdbTools.validateShellCommand("id\u0000whoami") }.isFailure)
+
+        assertEquals("'/sdcard/Download/a'\\''b.apk'", RuntimeAdbTools.shellQuote("/sdcard/Download/a'b.apk"))
+        val installCmd = RuntimeAdbTools.buildAdbInstallCommand("/sdcard/Download/StudyOnTV-0.7.9.apk")
+        assertTrue(installCmd.contains("cp '/sdcard/Download/StudyOnTV-0.7.9.apk' /data/local/tmp/studyontv-update.apk"))
+        assertTrue(installCmd.contains("pm install -r /data/local/tmp/studyontv-update.apk"))
+        assertTrue(installCmd.contains("rm -f /data/local/tmp/studyontv-update.apk"))
+        assertTrue(installCmd.contains("else pm install -r '/sdcard/Download/StudyOnTV-0.7.9.apk'"))
+
+        val fakeBridge = object : HostBridge {
+            override val env = HostEnv("tv", "0.7.9", 88, localOnly = false, debug = true)
+            override fun log(level: String, tag: String, message: String) {}
+            override fun configJson(): String = "{}"
+            override fun isTv(): Boolean = true
+            override fun showGate(reason: String): Boolean = false
+            override fun hideGates() {}
+            override fun refreshGateNow() {}
+            override fun localApi(method: String, path: String, bodyJson: String, asParent: Boolean, bypassIntercept: Boolean): String {
+                assertEquals("GET", method)
+                assertEquals("/api/tv-remote/status?connect=0", path)
+                assertTrue(bypassIntercept)
+                return JSONObject().put("status", 200).put("body", """{"port":5566}""").toString()
+            }
+        }
+        assertEquals(5566, RuntimeAdbTools.resolveAdbPort(fakeBridge))
+        assertEquals(5555, RuntimeAdbTools.resolveAdbPort(null))
+
+        val nonParentReq = RuntimeApiRequest("POST", "/api/tv-remote/shell", emptyMap(), """{"command":"id"}""", isParent = false, isDevice = true, isLocal = true)
+        assertEquals(403, RuntimeAdbTools.handleApi(nonParentReq, fakeBridge, null)?.statusCode)
+
+        val oldHostReq = RuntimeApiRequest("POST", "/api/update/install-adb", emptyMap(), "{}", isParent = true, isDevice = false, isLocal = false)
+        val oldHostResp = RuntimeAdbTools.handleApi(oldHostReq, fakeBridge, null)
+        assertEquals(400, oldHostResp?.statusCode)
+        assertEquals("unsupported_host", JSONObject(oldHostResp!!.jsonBody).optString("error"))
+    }
+
+    @Test
+    fun `local adb keypair formats valid AOSP pubkey and signs 20-byte token byte-for-byte with runtime`() {
         val kp = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
         val pub = LocalAdbClient.formatAndroidPublicKey(kp.public as RSAPublicKey, "remote@studyontv")
         assertTrue(pub.last() == 0.toByte())
         val text = String(pub, 0, pub.size - 1, Charsets.UTF_8)
         assertTrue(text.endsWith(" remote@studyontv"))
-        val sig = LocalAdbClient.signToken(kp.private as RSAPrivateKey, ByteArray(20) { it.toByte() })
+        assertArrayEquals(pub, RuntimeAdbTools.formatAndroidPublicKey(kp.public as RSAPublicKey))
+
+        val token = ByteArray(20) { it.toByte() }
+        val sig = LocalAdbClient.signToken(kp.private as RSAPrivateKey, token)
         assertNotNull(sig)
         assertEquals(256, sig.size)
+        assertArrayEquals(sig, RuntimeAdbTools.signToken(kp.private as RSAPrivateKey, token))
     }
 
     @Test

@@ -59,6 +59,7 @@
   "hub.roundCount": "{count} par série",
   "child.defaultName": "Enfant",
   "child.switchTitle": "Passer à « {name} »",
+  "child.switchBtn": "Changer d’enfant",
   "child.whoStudying": "Qui révise ?",
   "child.needPinSuffix": " (Code PIN)",
   "child.startWith": "Commencer · {label}",

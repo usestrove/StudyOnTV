@@ -61,6 +61,7 @@
         return;
       }
       if (isPinModalOpen()) closePinModal();
+      app.clearRound();
       state.children = result.items || [];
       state.activeChild = result.active || '';
       state.chosen = true;
@@ -224,11 +225,14 @@
     state.reviewed = false;
     state.lockReason = (state.learning && state.learning.reason) || '';
     state.wasFree = !!(state.learning && state.learning.free);
+    app.clearRound();
     app.show('lock');
     state.choosingChild = true;
     app.setTopPill('');
     if (app.isPureStudyMode() || (state.learning && (state.learning.canExit || state.learning.free))) {
       app.setTopNav(T('common.exitHome'), 'home');
+    } else {
+      app.setTopNav('', '');
     }
     $('lockTitle').textContent = T('child.whoStudying');
     if ($('lockDesc')) { $('lockDesc').textContent = ''; $('lockDesc').style.display = 'none'; }

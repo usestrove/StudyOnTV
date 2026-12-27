@@ -59,6 +59,7 @@
   "hub.roundCount": "รอบละ {count} ข้อ",
   "child.defaultName": "น้อง",
   "child.switchTitle": "สลับเป็น \"{name}\"",
+  "child.switchBtn": "เปลี่ยนเด็ก",
   "child.whoStudying": "ใครกำลังเรียนอยู่?",
   "child.needPinSuffix": " (ใช้ PIN)",
   "child.startWith": "เริ่มเรียน · {label}",

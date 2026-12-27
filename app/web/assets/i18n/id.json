@@ -59,6 +59,7 @@
   "hub.roundCount": "{count} soal per ronde",
   "child.defaultName": "Anak",
   "child.switchTitle": "Beralih ke \"{name}\"",
+  "child.switchBtn": "Ganti Anak",
   "child.whoStudying": "Siapa yang sedang belajar?",
   "child.needPinSuffix": " (PIN)",
   "child.startWith": "Mulai · {label}",

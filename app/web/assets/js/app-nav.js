@@ -112,7 +112,7 @@
     if (action === 'submit') app.submit();
     if (action === 'next') app.proceed();
     if (action === 'back-hub') { app.renderHub(); return; }
-    if (action === 'choose-child') { state.chosen = false; app.chooseChild(); return; }
+    if (action === 'choose-child') { state.chosen = false; app.clearRound(); app.chooseChild(); return; }
     if (action === 'start-study') {
       app.start({ focus: el.getAttribute('data-focus') || 'quiz', memorizeFirst: el.getAttribute('data-memorize') === '1' });
       return;
@@ -195,6 +195,14 @@
         app.hideFeedback();
         state.busy = false;
         app.renderHub();
+        event.preventDefault();
+        return;
+      }
+      if (event.keyCode === 27 && !state.choosingChild && app.hasMultipleChildren && app.hasMultipleChildren() &&
+          (state.screen === 'quiz' || (state.screen === 'lock' && state.lockReason !== 'settings' && state.lockReason !== 'app_restricted'))) {
+        state.chosen = false;
+        app.clearRound();
+        app.chooseChild();
         event.preventDefault();
         return;
       }

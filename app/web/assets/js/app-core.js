@@ -15,7 +15,8 @@
     screen: '', round: null, config: {}, learning: {}, study: {},
     busy: false, selected: [], awaiting: false, reviewed: false,
     review: null, draft: null, unlockPending: false, unlockPendingAt: 0,
-    cardIndex: 0, cardRevealed: false, lastStartOpts: null, loaded: false, chosen: false, choosingChild: false
+    cardIndex: 0, cardRevealed: false, lastStartOpts: null, loaded: false, chosen: false, choosingChild: false,
+    sessionToken: ''
   };
   var rt = {
     pagePaused: false, pollGeneration: 0, stateLoads: 0, pendingPosts: 0,
@@ -56,7 +57,7 @@
     if (!r || r.studyPhase === 'memorize') return clearRound();
     try {
       window.localStorage.setItem(ROUND_KEY, JSON.stringify({
-        round: r, quizGeneration: state.learning.quizGeneration || 0, child: state.activeChild || ''
+        round: r, quizGeneration: state.learning.quizGeneration || 0, child: state.activeChild || '', sessionToken: state.sessionToken || ''
       }));
     } catch (e) {}
   }
@@ -68,6 +69,8 @@
   function savedRound() {
     try {
       var saved = JSON.parse(window.localStorage.getItem(ROUND_KEY) || 'null');
+      // 多孩家庭在电视关机重启或 STR 息屏再开后 sessionToken 会变更，此时不再自动跳回上一孩未答完的题，回到选人页
+      if ((state.children || []).length > 1 && state.sessionToken && (!saved || saved.sessionToken !== state.sessionToken)) return null;
       // nonce、roundId、child 与 quizGeneration 全部和服务端对得上才恢复，防止恢复已答完的旧 nonce 或串孩
       if (saved && saved.round && saved.round.nonce && saved.round.question &&
           saved.quizGeneration === (state.learning.quizGeneration || 0) &&
@@ -257,15 +260,18 @@
       btn.style.display = 'none';
     }
   }
-  // 能回学习中心才给返回入口；锁屏必答题没有退路
+  function hasMultipleChildren() { return (state.children || []).length > 1; }
+  // 自由/纯学习回学习中心；多孩锁屏答题给「切换孩子」回选人页，避免误进哥哥姐姐账号卡死
   function syncQuizExit() {
-    var canLeave = isHubAvailable();
-    setTopNav(canLeave ? T('common.back') : '', canLeave ? 'back-hub' : '');
+    if (isHubAvailable()) setTopNav(T('common.back'), 'back-hub');
+    else if (hasMultipleChildren()) setTopNav(T('child.switchBtn'), 'choose-child');
+    else setTopNav('', '');
   }
   function show(screen) {
     clearResumeTimer(); state.choosingChild = false;
     setTopNav('', '');
     if (screen === 'quiz') syncQuizExit();
+    else if (screen === 'lock' && hasMultipleChildren()) setTopNav(T('child.switchBtn'), 'choose-child');
     if (screen !== 'quiz') {
       clearNextTimer(); nativeCall('stopInlineVoice');
       if (screen !== 'dictation') nativeCall('stopReading');
@@ -336,7 +342,10 @@
   function loadState(callback, polling) {
     if (!polling) rt.pollGeneration++;
     var generation = rt.pollGeneration;
-    var path = polling ? '/api/learning/state' + (state.screen === 'hub' ? '?study=1' : '') : '/api/state';
+    var qs = [];
+    if (polling && state.screen === 'hub') qs.push('study=1');
+    if (state.restrictedGate) qs.push('restricted=1');
+    var path = (polling ? '/api/learning/state' : '/api/state') + (qs.length ? '?' + qs.join('&') : '');
     rt.stateLoads++;
     request(path, null, function (error, result) {
       rt.stateLoads--;
@@ -351,6 +360,7 @@
         state.children = result.children || [];
         state.activeChild = result.activeChild || '';
         state.restrictedApp = result.restrictedApp || null;
+        if (result.runtimeExt && result.runtimeExt.sessionToken) state.sessionToken = String(result.runtimeExt.sessionToken);
         state.loaded = true;
         if (window.SOTV_I18N) window.SOTV_I18N.init(state.config.language);
         pill(); applyTheme(state.config.theme); applyFont();
@@ -408,6 +418,6 @@
   app.canUnlock = canUnlock; app.canUnlockSettings = canUnlockSettings; app.isSettingsLockActive = isSettingsLockActive;
   app.nativeCall = nativeCall; app.request = request; app.toast = toast; app.show = show;
   app.left2 = left2; app.unlockExpiry = unlockExpiry; app.childName = childName; app.findChild = findChild;
-  app.setTopPill = setTopPill; app.setTopNav = setTopNav; app.syncQuizExit = syncQuizExit; app.pill = pill; app.pollAllowed = pollAllowed; app.loadState = loadState;
+  app.setTopPill = setTopPill; app.setTopNav = setTopNav; app.hasMultipleChildren = hasMultipleChildren; app.syncQuizExit = syncQuizExit; app.pill = pill; app.pollAllowed = pollAllowed; app.loadState = loadState;
   app.applyFont = applyFont; app.applyTheme = applyTheme; app.isTv = isTv;
 })();

@@ -18,6 +18,8 @@ import com.studyontv.host.RuntimeModule
 import com.studyontv.host.ServiceProtocolPolicy
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 热更内核入口：同时打进主包 APK 作为离线兜底，以及独立热更包 `com.studyontv.runtime`。
@@ -30,6 +32,9 @@ class RuntimeEntryImpl : RuntimeModule {
 
     @Volatile private var bridge: HostBridge? = null
     @Volatile private var kernelAttached: Boolean = false
+    // 区分同进程内键盘/切窗重建与关机重启、STR 息屏唤醒，防止多孩家庭重启后继续卡在上一个孩子未答完的题里
+    private val sessionBootId: String = UUID.randomUUID().toString().replace("-", "").take(12)
+    private val sleepEpoch = AtomicInteger(0)
 
     private val accessControlPolicy = RuntimeAccessControlPolicy { bridge }
     private val accessibilityPolicy = RuntimeAccessibilityPolicy(
@@ -100,6 +105,7 @@ class RuntimeEntryImpl : RuntimeModule {
         when (type) {
             "screen_changed" -> {
                 val awake = try { JSONObject(payloadJson).optBoolean("awake", true) } catch (_: Exception) { true }
+                if (!awake) sleepEpoch.incrementAndGet()
                 RuntimeAppDailyLimits.onScreenChanged(awake)
                 RuntimeRemoteRelay.notifyStateChanged("screen")
             }
@@ -112,6 +118,7 @@ class RuntimeEntryImpl : RuntimeModule {
     }
 
     override fun handleApi(request: RuntimeApiRequest): RuntimeApiResponse? {
+        RuntimeAdbTools.handleApi(request, bridge, if (kernelAttached) RuntimeOsController.currentKernel() else null)?.let { return it }
         if (kernelAttached) RuntimeOsController.handleApi(request)?.let { return it }
         RuntimeRemoteRelay.handleApi(request, bridge)?.let { return it }
         RuntimeDictation.handleApi(request, bridge)?.let { return it }
@@ -134,7 +141,7 @@ class RuntimeEntryImpl : RuntimeModule {
                             "storage", "net", "websocket", "localApi", "control",
                             "bridge", "events", "typeMix", "weekendQuota",
                             "lanAuth", "lanRouteIntercept", "remoteRelay", "dictation", "appDailyLimits",
-                            "osKernel", "componentDelegates", "proxyActivity", "bootloaderControl"
+                            "adbTools", "osKernel", "componentDelegates", "proxyActivity", "bootloaderControl"
                         )
                     )
                 )
@@ -154,6 +161,10 @@ class RuntimeEntryImpl : RuntimeModule {
         }
         return null
     }
+
+    override fun extraStateJson(): String = JSONObject()
+        .put("sessionToken", "$sessionBootId:${sleepEpoch.get()}")
+        .toString()
 
     override fun describe(env: HostEnv): String =
         "runtime=$runtimeVersion($runtimeCode) host=${env.flavor}/${env.versionName}(${env.versionCode}) api=${hostApiVersion()}"

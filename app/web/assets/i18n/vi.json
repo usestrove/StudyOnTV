@@ -59,6 +59,7 @@
   "hub.roundCount": "{count} câu mỗi lượt",
   "child.defaultName": "Bé",
   "child.switchTitle": "Chuyển sang \"{name}\"",
+  "child.switchBtn": "Đổi bé",
   "child.whoStudying": "Ai đang học?",
   "child.needPinSuffix": " (PIN)",
   "child.startWith": "Bắt đầu · {label}",

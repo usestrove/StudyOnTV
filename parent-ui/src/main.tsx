@@ -27,7 +27,7 @@ import TvRemoteSheet from './components/remote/TvRemoteSheet';
 import PanelSearchDialog from './PanelSearchDialog';
 import type { SearchEntry } from './panel-search';
 import { consumeUpgradeNotice } from './lib/upgrade-notice';
-import { useParentRemoteRelaySync } from './components/device/DeviceRemoteRelaySection';
+import RemoteRelayPromptDialog from './components/device/RemoteRelayPromptDialog';
 import './styles.css';
 
 const StudyPage = lazy(() => import('./StudyPage'));
@@ -246,7 +246,6 @@ function Dashboard({ sessionId, logout, onSwitchHost }: { sessionId: number; log
   useEffect(() => {
     if (consumeUpgradeNotice(getHost(), device.data)) toast.success(t('app.t145'));
   }, [device.data?.versionCode, device.data?.runtimeCode, sessionId]);
-  useParentRemoteRelaySync(sessionId, device.data);
   const reviews = useQuery({ queryKey: ['reviews', sessionId], queryFn: () => api('/api/reviews'), refetchInterval: pollInterval(15000, 60000) });
   // 远程模式下接收设备端推送的状态变更事件，立刻失效相关查询，降频轮询下仍保持秒级同步
   useEffect(() => {
@@ -337,6 +336,7 @@ function Dashboard({ sessionId, logout, onSwitchHost }: { sessionId: number; log
     </SidebarInset>
     <BottomNav page={page} go={(p) => go(p)} pending={pending} link={link} />
     <TvRemoteSheet open={remoteOpen} onOpenChange={setRemoteOpen} deviceName={device.data?.name} />
+    <RemoteRelayPromptDialog sessionId={sessionId} device={device.data} />
   </SidebarProvider>;
 }
 

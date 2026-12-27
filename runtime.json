@@ -1,15 +1,15 @@
 {
-  "runtimeVersion": "1.4.27",
-  "runtimeCode": 35,
+  "runtimeVersion": "1.4.29",
+  "runtimeCode": 37,
   "minHostApi": 5,
   "maxHostApi": 6,
-  "notes": "修复远程连接偶发命中旧节点缓存提示正在维护中的问题，并优化设备状态实时同步与远程流量消耗",
-  "publishedAt": "2026-12-26T15:31:16.526Z",
+  "notes": "- 修复单个应用每日限时统计未保存、到点不拦截的问题\n- 修复全屏单应用限时拦截页提前跳出，以及听写记录、最近使用应用列表与学习页外观兼容设置未保存的问题\n- 提升远程控制断线重连稳定性，修复升级切换过程中偶发闪退",
+  "publishedAt": "2026-12-27T05:55:57.822Z",
   "apk": {
-    "name": "StudyOnTV-Runtime-v1.4.27.apk",
-    "url": "https://raw.githubusercontent.com/chadyi/StudyOnTV/f73f10573f4063c499fe818ae184ff3377413790/StudyOnTV-Runtime-v1.4.27.apk",
-    "sha256": "d400fa9520a1dc9461db49697170ac0d96195aede752860f2e94436c90f23743",
-    "size": 2224801,
+    "name": "StudyOnTV-Runtime-v1.4.29.apk",
+    "url": "https://raw.githubusercontent.com/chadyi/StudyOnTV/5af17fdae909b5f92e29953b9ed692d616b8e185/StudyOnTV-Runtime-v1.4.29.apk",
+    "sha256": "ac036712ee94831c6b785d094cdf08eb79f66ec14f13c60e200f3effc8e3a79c",
+    "size": 2226989,
     "pgyerUrl": "https://www.pgyer.com/studyontvruntime",
     "pgyerAppKey": "e15bb53f548ca68a5375c88b84933048"
   }

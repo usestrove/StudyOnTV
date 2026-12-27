@@ -27,15 +27,19 @@ class RuntimeConfigCompatTest {
         override fun hideGates() {}
         override fun refreshGateNow() {}
 
-        override fun kvGet(key: String, childScoped: Boolean): String =
-            kv[if (childScoped) "$activeChild:$key" else key].orEmpty()
+        override fun kvGet(key: String, childScoped: Boolean): String {
+            if (!isValidRuntimeKvKey(key)) return ""
+            return kv[if (childScoped) "$activeChild:$key" else key].orEmpty()
+        }
 
         override fun kvSet(key: String, value: String, childScoped: Boolean): Boolean {
+            if (!isValidRuntimeKvKey(key)) return false
             kv[if (childScoped) "$activeChild:$key" else key] = value
             return true
         }
 
         override fun kvRemove(key: String, childScoped: Boolean): Boolean {
+            if (!isValidRuntimeKvKey(key)) return false
             kv.remove(if (childScoped) "$activeChild:$key" else key)
             return true
         }
@@ -119,7 +123,7 @@ class RuntimeConfigCompatTest {
     fun yieldsToNativeHostAndClearsLegacyKvWhenHostSupportsLookFields() {
         val bridge = FakeBridge(hostSupportsLookFields = true)
         bridge.hostConfig.put("learningColor", "green").put("learningStyle", "lines")
-        bridge.kvSet("cfg_learning_color", "violet", childScoped = true)
+        bridge.kvSet("rt_cfg_learning_color", "violet", childScoped = true)
         val entry = RuntimeEntryImpl()
         entry.onStart(bridge)
 
@@ -130,6 +134,6 @@ class RuntimeConfigCompatTest {
         val cfg = JSONObject(put.jsonBody).getJSONObject("config")
         assertEquals("honey", cfg.getString("learningColor"))
         assertEquals("book", cfg.getString("learningStyle"))
-        assertEquals("", bridge.kvGet("cfg_learning_color", childScoped = true))
+        assertEquals("", bridge.kvGet("rt_cfg_learning_color", childScoped = true))
     }
 }

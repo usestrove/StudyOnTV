@@ -9,8 +9,22 @@ import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import RuntimeUpdateItem, { notifyUnifiedCheckResult, type RuntimeInfo } from './RuntimeUpdateItem';
 import { ListRow } from '@/components/ui/list';
+import DeviceAdbInstallFallback from './DeviceAdbInstallFallback';
 
 const formatTime = (value: number) => (value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '');
+const formatShortTime = (value: number) => {
+  if (!value) return '';
+  const d = new Date(value);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const now = new Date();
+  const md = `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return d.getFullYear() === now.getFullYear() ? md : `${d.getFullYear()}/${md}`;
+};
+const formatCheckedLabel = (prefix: string, value: number) => {
+  const short = formatShortTime(value);
+  if (!short) return '';
+  return prefix.endsWith(':') ? `${prefix} ${short}` : `${prefix}${short}`;
+};
 
 type UpdateInfo = {
   hasUpdate?: boolean;
@@ -129,7 +143,7 @@ export default function DeviceUpdateSection({ sessionId, deviceData, onSaveState
     ? (deviceData?.flavor === 'mobile' ? 'https://www.pgyer.com/StudyOnTVMobile' : 'https://www.pgyer.com/StudyOnTVTV')
     : 'https://github.com/chadyi/StudyOnTV/releases/latest';
   const manualDownloadUrl = (info?.url && /^https?:\/\//i.test(info.url) ? info.url : '') || fallbackDownloadUrl;
-  const runtime = info?.runtime || (deviceData?.runtimeVersion ? { version: deviceData.runtimeVersion, code: deviceData.runtimeCode, source: deviceData.runtimeSource } : undefined);
+  const runtime: RuntimeInfo | undefined = info?.runtime || (deviceData?.runtimeVersion ? { version: deviceData.runtimeVersion, code: deviceData.runtimeCode, source: deviceData.runtimeSource } : undefined);
 
   const installLabel =
     installState === 'downloading'
@@ -142,19 +156,37 @@ export default function DeviceUpdateSection({ sessionId, deviceData, onSaveState
 
   return (
     <>
-      <ListRow
-        id="setting-update"
-        title={t('v4.aboutVersion')}
-        hint={!localOnly && checkedAt ? `${t('device.t183')}${formatTime(checkedAt)}` : undefined}
-      >
-        <span className="text-sm tabular-nums text-muted-foreground">v{deviceData?.version || '-'}</span>
-        {!localOnly && (
-          <Button variant="outline" size="sm" disabled={check.isPending || checkingNow || installingNow || !!info?.runtime?.updating} onClick={() => check.mutate()}>
-            {checkingNow && <LoaderCircle className="animate-spin" />}
-            {checkingNow ? t('device.t190') : t('device.t191')}
-          </Button>
-        )}
-      </ListRow>
+      <div id="setting-update" className="scroll-mt-20 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+          <span className="text-[15px] font-medium leading-6 text-foreground">{t('v4.aboutVersion')}</span>
+          {!localOnly && (
+            <div className="ms-auto flex flex-wrap items-center justify-end gap-2">
+              {checkedAt > 0 && (
+                <span className="text-xs tabular-nums text-muted-foreground" title={`${t('device.t183')}${formatTime(checkedAt)}`}>
+                  {formatCheckedLabel(t('device.t183'), checkedAt)}
+                </span>
+              )}
+              <Button variant="outline" size="sm" disabled={check.isPending || checkingNow || installingNow || !!info?.runtime?.updating} onClick={() => check.mutate()}>
+                {checkingNow && <LoaderCircle className="animate-spin" />}
+                {checkingNow ? t('device.t190') : t('device.t191')}
+              </Button>
+            </div>
+          )}
+        </div>
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] leading-5 tabular-nums text-muted-foreground">
+          <span>
+            {t('device.appVersion')} <span className="font-medium text-foreground">v{deviceData?.version || '-'}</span>
+          </span>
+          {runtime?.version && (
+            <span>
+              {t('device.runtimeVersion')} <span className="font-medium text-foreground">v{runtime.version}</span>
+            </span>
+          )}
+          {runtime?.stagedVersion && (
+            <span>{t('device.runtimeStaged', { p1: runtime.stagedVersion })}</span>
+          )}
+        </div>
+      </div>
 
       {!localOnly && info?.hasUpdate && info.latest && (
         <ListRow
@@ -196,6 +228,9 @@ export default function DeviceUpdateSection({ sessionId, deviceData, onSaveState
             </div>
           )}
         </div>
+      )}
+      {!localOnly && (
+        <DeviceAdbInstallFallback visible={apkReady} disabled={installingNow} />
       )}
       {!localOnly && notes && <ListRow title={t('device.t204')} hint={<span className="whitespace-pre-line">{notes}</span>} />}
       {!localOnly && info?.installError && (

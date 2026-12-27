@@ -6,12 +6,11 @@ import { api } from '@/api';
 import DeviceUpdateSection from '@/components/device/DeviceUpdateSection';
 import { LanguageSelect } from '@/components/LanguageSelect';
 import { SaveStatus } from '@/components/ui/save-status';
-import { Switch } from '@/components/ui/switch';
 import { mutationSaveState } from '@/components/settings/save-state';
 import { normalizeLanguageSetting, useI18n, type LanguageSetting } from '@/i18n';
 import { ListGroup, ListRow } from '@/components/ui/list';
 
-/** 更新与关于：版本与更新、界面语言、体验计划。 */
+/** 更新与关于：版本与更新、界面语言。 */
 export default function AboutSettings({
   sessionId,
   device,
@@ -39,15 +38,7 @@ export default function AboutSettings({
     },
     onError: (e: any) => toast.error(e.message),
   });
-  const crash = useMutation({
-    mutationFn: (consent: boolean) => api('/api/device/crash', 'PUT', { consent }),
-    onSuccess: (result: any) => {
-      client.setQueryData(['device', sessionId], (old: any) => (old ? { ...old, crashUpload: result.crashUpload } : old));
-      client.invalidateQueries({ queryKey: ['device', sessionId] });
-    },
-    onError: (error: any) => toast.error(error.message),
-  });
-  const state = promptSaving ? 'saving' : mutationSaveState(language, crash);
+  const state = promptSaving ? 'saving' : mutationSaveState(language);
 
   return (
     <ListGroup id="setting-about" status={<SaveStatus state={state} />}>
@@ -59,11 +50,6 @@ export default function AboutSettings({
       <ListRow id="setting-language" title={t('settings.language.label')}>
         <LanguageSelect value={normalizeLanguageSetting(languageSetting)} disabled={language.isPending} onChange={next => language.mutate(next)} />
       </ListRow>
-      {!effectiveLocalOnly && deviceData && (
-        <ListRow title={t('device.t104')}>
-          <Switch aria-label={t('device.t104')} checked={!!deviceData.crashUpload?.consent} disabled={crash.isPending} onCheckedChange={value => crash.mutate(value)} />
-        </ListRow>
-      )}
     </ListGroup>
   );
 }

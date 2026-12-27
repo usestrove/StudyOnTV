@@ -47,7 +47,7 @@ let previewReviews:any[]=[
   question:{q:'解方程 $x^2-5x+6=0$，写出过程。',modelAnswer:'$(x-2)(x-3)=0$，所以 $x=2$ 或 $x=3$。',rubric:'列式 50 分，结论 50 分。'},
   input:{text:'x²-5x+6=0，(x-2)(x-3)=0，x=2 或 3'}}
 ];
-const update={current:'0.6.10',version:'0.6.10',checking:false,hasUpdate:false,autoDownload:true,deviceUpdatePrompt:true,runtime:{version:'1.0.0',code:1,source:'builtin',builtinVersion:'1.0.0',hasUpdate:false,canRollback:false},mirrors:[],log:[],api:''};
+const update={current:'0.6.10',version:'0.6.10',checking:false,checkedAt:Date.now()-300000,hasUpdate:false,autoDownload:true,deviceUpdatePrompt:true,runtime:{version:'1.0.0',code:1,source:'builtin',builtinVersion:'1.0.0',hasUpdate:false,canRollback:false},mirrors:[],log:[],api:''};
 
 function computePreviewStudy(){
  const wrongCount=questions.filter(q=>q.enabled!==false&&q.stats?.lastCorrect===false).length;
@@ -263,6 +263,9 @@ export async function previewApi(path:string,method:string,body:any){
  if(route==='/api/history')return{items:Array.from({length:7},(_,i)=>{const day=new Date();day.setDate(day.getDate()-i);return{label:day.toLocaleDateString('zh-CN',{month:'numeric',day:'numeric'}),watch:[18,32,25,40,16,35,28][i],answered:15+i*2,accuracy:80+i,rounds:2};})};
  if(route==='/api/events')return{items:[{type:'quiz_pass',ts:Date.now()-600000,payload:{minutes:10}},{type:'answer',ts:Date.now()-700000,payload:{correct:true}}]};
  if(route==='/api/update'||route==='/api/update/check')return structuredClone(update);
+ if(route==='/api/update/install-adb')return{ok:true,output:'Success',path:'/data/local/tmp/studyontv-update.apk'};
+ if(route==='/api/tv-remote/status'||route==='/api/tv-remote/connect')return{connected:true,state:'connected',port:5555,message:'',foregroundApp:'com.studyontv.tv',screenWidth:1920,screenHeight:1080,volume:8,maxVolume:15};
+ if(route==='/api/tv-remote/shell'){const cmd=String(body?.command||'').trim();if(!cmd)throw new Error('请输入要执行的命令');return{ok:true,output:`$ ${cmd}\npackage:com.studyontv.tv`};}
  if(route==='/api/runtime'||route==='/api/runtime/check'||route==='/api/runtime/update'||route==='/api/runtime/rollback')return structuredClone(update.runtime);
  if(route==='/api/integration'){if(method==='PUT')integration={...integration,...body};return structuredClone(integration);}
  if(route==='/api/remote-relay'){if(method==='PUT'){const en='enabled' in body?!!body.enabled:remoteRelay.enabled;const url=body?.relayUrl?String(body.relayUrl).trim():remoteRelay.relayUrl;const code=en?(body?.resetKey||!remoteRelay.pairCode?'sotv1:PREVIEW_REMOTE_KEY_'+Date.now().toString(36):remoteRelay.pairCode):'';remoteRelay={...remoteRelay,enabled:en,relayUrl:url,pairCode:code,status:en?'connected':'disabled',connectedAt:en?Date.now():0};}return structuredClone(remoteRelay);}
@@ -274,9 +277,7 @@ export async function previewApi(path:string,method:string,body:any){
   }
   return structuredClone(dailyReport);
  }
- if(route==='/api/daily-report/test'){
-  return{ok:true,channel:'wecom',message:'已推送今日学习日报（开发预览）',preview:'【学习日报】今天 · 客厅电视\n【孩子1】\n· 答题：12 题（正确率 83%，通过 2 组）\n· 观看：18 分钟 / 上限 40 分钟\n· 错题待清：3 题 · 待复习：4 题 · 连胜：3 天'};
- }
+ if(route==='/api/daily-report/test')return{ok:true,channel:'wecom',message:'已推送今日学习日报（开发预览）',preview:'【学习日报】今天 · 客厅电视\n【孩子1】\n· 答题：12 题（正确率 83%，通过 2 组）\n· 观看：18 分钟 / 上限 40 分钟\n· 错题待清：3 题 · 待复习：4 题 · 连胜：3 天'};
  if(route==='/api/logs')return{lines:[]};
  if(route==='/api/peers'){
   return {

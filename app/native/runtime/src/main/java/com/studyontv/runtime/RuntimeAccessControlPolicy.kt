@@ -160,13 +160,21 @@ internal class RuntimeAccessControlPolicy(
         val bypassed = !supervisionEnabled || unlimited || inExemptWindow || recentlyVerified ||
             pkg.isNullOrEmpty() || pkg == ownPackage || isSystemExempt || pkg in watchWhitelist
         RuntimeAppDailyLimits.noteAccessDecision(pkg, bypassed)
-        if (bypassed) return false
+        if (bypassed) {
+            RuntimeAppDailyLimits.noteBlockedResult(pkg, blocked = false, byDailyLimit = false)
+            return false
+        }
         val blockedByList = when (mode.trim()) {
             MODE_BLACKLIST -> pkg in restrictedApps
             MODE_ALLOWLIST -> restrictedApps.isNotEmpty() && hasLauncherActivity && pkg !in restrictedApps
             else -> false
         }
-        if (blockedByList) return true
-        return RuntimeAppDailyLimits.isLimitReached(bridgeProvider(), pkg)
+        if (blockedByList) {
+            RuntimeAppDailyLimits.noteBlockedResult(pkg, blocked = true, byDailyLimit = false)
+            return true
+        }
+        val blockedByLimit = RuntimeAppDailyLimits.isLimitReached(bridgeProvider(), pkg)
+        RuntimeAppDailyLimits.noteBlockedResult(pkg, blocked = blockedByLimit, byDailyLimit = blockedByLimit)
+        return blockedByLimit
     }
 }

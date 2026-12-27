@@ -132,22 +132,28 @@ for (const automatic of [true, false]) {
 // 多孩家庭在答题途中若 WebView 重建或换窗：服务端仍有进行中的轮次且本地缓存匹配时，必须直接恢复原题而非跳回「是谁在学？」
 {
   const coreSource = readFileSync(new URL('../app/web/assets/js/app-core.js', import.meta.url), 'utf8');
-  function bootMultiChild({ hash = '#/quiz?reason=timeup', learning, saved, pendingInput = null, activeChild = 'c1', supervisionEnabled = true }) {
+  function bootMultiChild({ hash = '#/quiz?reason=timeup', learning, saved, pendingInput = null, activeChild = 'c1', supervisionEnabled = true, sessionToken = '', children = [{ id: 'c1', name: '大宝' }, { id: 'c2', name: '小宝' }] }) {
     const actions = [];
     const storage = new Map();
     if (saved) storage.set('sotv_round', JSON.stringify(saved));
     const dom = new Map();
     const getNode = id => {
-      if (!dom.has(id)) dom.set(id, {
-        id, style: {}, className: '', textContent: '',
-        setAttribute() {}, removeAttribute() {},
-        classList: { add() {}, remove() {}, contains: () => false },
-      });
+      if (!dom.has(id)) {
+        const attrs = new Map();
+        dom.set(id, {
+          id, style: {}, className: '', textContent: '',
+          setAttribute: (k, v) => attrs.set(k, String(v)),
+          getAttribute: k => attrs.get(k) || '',
+          removeAttribute: k => attrs.delete(k),
+          classList: { add() {}, remove() {}, contains: () => false },
+        });
+      }
       return dom.get(id);
     };
     const submitBtn = { getAttribute: k => (k === 'data-action' ? 'submit' : '') };
     const win = {
       SOTVApp: {},
+      SOTV_T: k => (k === 'child.switchBtn' ? '切换孩子' : k),
       _pendingInput: pendingInput,
       addEventListener() {},
       setInterval() {},
@@ -176,18 +182,24 @@ for (const automatic of [true, false]) {
     app.applyFont = () => {};
     app.applyTheme = () => {};
     app.hideFeedback = () => {};
+    app.isPinModalOpen = () => false;
+    app.nativeCall = name => {
+      if (name === 'exitToLauncher' || name === 'navigationBlocked') actions.push('native:' + name);
+      return false;
+    };
     app.loadState = cb => {
       app.state.config = { supervisionEnabled, playMode: 'count' };
       app.state.learning = learning;
-      app.state.children = [{ id: 'c1', name: '大宝' }, { id: 'c2', name: '小宝' }];
+      app.state.children = children;
       app.state.activeChild = activeChild;
+      if (sessionToken) app.state.sessionToken = sessionToken;
       app.state.loaded = true;
       cb();
     };
-    app.chooseChild = () => actions.push('chooseChild');
+    app.chooseChild = () => { app.state.choosingChild = true; app.state.screen = 'lock'; actions.push('chooseChild'); };
     app.renderHub = () => actions.push('hub');
     app.start = () => actions.push('start');
-    app.lock = r => actions.push('lock:' + r);
+    app.lock = r => { app.state.lockReason = r; app.show('lock'); actions.push('lock:' + r); };
     app.renderQuestion = () => {
       if (win._pendingInput) {
         app.state.draft = { nonce: app.state.round.nonce, text: win._pendingInput.text || '', drawing: '' };
@@ -199,18 +211,51 @@ for (const automatic of [true, false]) {
     app.setFocus = idx => actions.push('focus:' + idx);
     app.toast = msg => actions.push('toast:' + msg);
     vm.runInNewContext(routingSource, ctx);
-    return { app, actions, win };
+    return { app, actions, win, getNode };
   }
 
-  // 1. 锁屏 timeup 答题途中重建：命中 activeRoundId + activeNonce + activeChild 时恢复原题并吃掉待注入答案，绝不跳选人页
+  // 1. 锁屏 timeup 答题途中重建：命中 activeRoundId + activeNonce + activeChild + 同 sessionToken 时恢复原题并吃掉待注入答案，绝不跳选人页
   const midRound = bootMultiChild({
+    sessionToken: 'boot1:0',
     learning: { free: false, reason: 'timeup', quizGeneration: 2, activeRoundId: 'r-1', activeNonce: 'n-1', remainingSeconds: 0, freeQuotaSeconds: 0 },
-    saved: { round: { id: 'r-1', nonce: 'n-1', question: { id: 'q1', type: 'text', q: '2+3=' } }, quizGeneration: 2, child: 'c1' },
+    saved: { round: { id: 'r-1', nonce: 'n-1', question: { id: 'q1', type: 'text', q: '2+3=' } }, quizGeneration: 2, child: 'c1', sessionToken: 'boot1:0' },
     pendingInput: { text: '5' },
   });
   assert.deepEqual(midRound.actions, ['renderQuestion:n-1', 'focus:0'], '多孩锁屏填空途中重建必须恢复原题并聚焦提交按钮');
   assert.equal(midRound.app.state.chosen, true);
   assert.equal(midRound.app.state.draft.text, '5');
+  // 多孩锁屏答题页左上角必须显示「切换孩子」，且按遥控器返回键应回到选人页而非卡死在姐姐账号
+  const topNav = midRound.getNode('topNavBtn');
+  assert.equal(topNav.textContent, '切换孩子');
+  assert.equal(topNav.getAttribute('data-action'), 'choose-child');
+  midRound.actions.length = 0;
+  midRound.win.TV.back();
+  assert.deepEqual(midRound.actions, ['chooseChild'], '多孩锁屏答题按返回键必须退回选人页');
+  assert.equal(midRound.app.state.chosen, false);
+  // 已经在选人页时再按返回键仍应被锁屏拦截，绝不能退回桌面
+  midRound.actions.length = 0;
+  midRound.win.TV.back();
+  assert.ok(!midRound.actions.includes('native:exitToLauncher'), '选人页锁屏状态按返回键不得退出到桌面');
+
+  // 1b. 关机重启或 STR 息屏唤醒后 sessionToken 变更：绝不强行恢复上一孩未答完的题，必须回到「是谁在学？」
+  const afterReboot = bootMultiChild({
+    sessionToken: 'boot2:0',
+    learning: { free: false, reason: 'timeup', quizGeneration: 2, activeRoundId: 'r-1', activeNonce: 'n-1', remainingSeconds: 0, freeQuotaSeconds: 0 },
+    saved: { round: { id: 'r-1', nonce: 'n-1', question: { id: 'q1', type: 'text', q: '2+3=' } }, quizGeneration: 2, child: 'c1', sessionToken: 'boot1:0' },
+  });
+  assert.deepEqual(afterReboot.actions, ['chooseChild'], '关机重启或息屏唤醒后必须回到选人页而非卡死在上一个孩子账号');
+
+  // 1c. 单孩锁屏答题页保持无换人按钮且返回键不可绕过
+  const singleChild = bootMultiChild({
+    children: [{ id: 'c1', name: '大宝' }],
+    sessionToken: 'boot1:0',
+    learning: { free: false, reason: 'timeup', quizGeneration: 2, activeRoundId: 'r-1', activeNonce: 'n-1', remainingSeconds: 0, freeQuotaSeconds: 0 },
+    saved: { round: { id: 'r-1', nonce: 'n-1', question: { id: 'q1', type: 'text', q: '2+3=' } }, quizGeneration: 2, child: 'c1', sessionToken: 'boot1:0' },
+  });
+  assert.equal(singleChild.getNode('topNavBtn').style.display, 'none', '单孩锁屏答题页不应显示切换孩子按钮');
+  singleChild.actions.length = 0;
+  singleChild.win.TV.back();
+  assert.ok(!singleChild.actions.includes('chooseChild') && !singleChild.actions.includes('native:exitToLauncher'));
 
   // 2. 无进行中轮次时（新一次锁屏）：仍必须弹「是谁在学？」守住多孩选人验密
   const freshLock = bootMultiChild({

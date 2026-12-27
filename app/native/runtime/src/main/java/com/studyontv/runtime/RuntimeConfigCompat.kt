@@ -15,8 +15,8 @@ import java.net.URLEncoder
 internal object RuntimeConfigCompat {
     private val LEARNING_COLORS = listOf("green", "teal", "blue", "violet", "clay", "honey", "mono")
     private val LEARNING_STYLES = listOf("lines", "split", "cards", "book")
-    private const val KV_COLOR = "cfg_learning_color"
-    private const val KV_STYLE = "cfg_learning_style"
+    private const val KV_COLOR = "rt_cfg_learning_color"
+    private const val KV_STYLE = "rt_cfg_learning_style"
 
     fun intercept(request: RuntimeApiRequest, bridge: HostBridge?): RuntimeApiResponse? {
         if (bridge == null) return null
@@ -105,7 +105,8 @@ internal object RuntimeConfigCompat {
         val savedStyle = bridge.kvGet(KV_STYLE, childScoped = true)
         val savedLimits = bridge.kvGet(RuntimeAppDailyLimits.KV_LIMITS_COMPAT, childScoped = true)
         val hasLimits = savedLimits.isNotEmpty() || RuntimeAppDailyLimits.limitsOf(bridge).isNotEmpty()
-        if (savedColor.isEmpty() && savedStyle.isEmpty() && !hasLimits) return null
+        val wantRestricted = request.query["restricted"] == "1"
+        if (savedColor.isEmpty() && savedStyle.isEmpty() && !hasLimits && !wantRestricted) return null
 
         val fullPath = buildPathWithQuery(request.path, request.query)
         val asParent = request.path == "/api/state" && request.isParent
@@ -125,6 +126,10 @@ internal object RuntimeConfigCompat {
         val cfgLimits = cfg.optJSONObject("appDailyLimits")
         if (savedLimits.isNotEmpty() && (cfgLimits == null || cfgLimits.length() == 0)) {
             cfg.put("appDailyLimits", parseSavedLimits(savedLimits))
+        }
+        if (wantRestricted && resp.optJSONObject("restrictedApp") == null) {
+            RuntimeAppDailyLimits.activeBlockedInfoForGate(bridge, cfg, resp.optJSONObject("learning"))
+                ?.let { resp.put("restrictedApp", it) }
         }
         if (hasLimits) {
             RuntimeAppDailyLimits.enrichRestrictedApp(bridge, resp.optJSONObject("restrictedApp"), cfg)

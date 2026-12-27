@@ -16,7 +16,7 @@ import org.json.JSONObject
  *   让家长在「不计时的应用」「应用访问限制」「单应用限时」里直接点选。
  */
 internal object RuntimeRecentApps {
-    internal const val KV_KEY = "recent_foreground_apps"
+    internal const val KV_KEY = "rt_recent_foreground_apps"
     internal const val MAX_RECENT = 30
     private val PACKAGE_RE = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$")
 

@@ -278,4 +278,49 @@ class ParentRemoteCryptoTest {
             ParentRelayEndpoint.resetForTest()
         }
     }
+
+    @Test
+    fun loadSavedPreservesCustomRelayUrlWhenDefaultRelayIsEmpty() {
+        try {
+            // 强制模拟无官方默认地址（开源无内置地址或维护态），避免本地 local.properties 掩盖问题
+            ParentRelayEndpoint.resetForTest(
+                ParentRelayEndpoint.ResolvedEndpoint(relayUrl = "", maintenance = true)
+            )
+            assertEquals("", ParentRelayEndpoint.currentDefaultRelayUrl())
+
+            val kv = HashMap<String, String>()
+            val bridge = object : ParentHostBridge {
+                override val env = ParentHostEnv("0.7.7", 86, localOnly = false, debug = true)
+                override fun log(level: String, tag: String, message: String) {}
+                override fun kvGet(key: String): String = kv[key].orEmpty()
+                override fun kvSet(key: String, value: String): Boolean { kv[key] = value; return true }
+                override fun kvRemove(key: String): Boolean { kv.remove(key); return true }
+            }
+
+            val rawKey = ByteArray(32) { i -> (i + 53).toByte() }
+            val customUrl = "wss://selfhosted.example.com/ws"
+            val customPair = "sotv1:${ParentRemoteCrypto.encodeBase64Url(rawKey)}@$customUrl"
+            ParentRemoteTunnel.saveOrUpdate(
+                bridge,
+                ParentRemoteTunnel.RemoteDevice(
+                    id = "dev-custom",
+                    name = "自建中继电视",
+                    pairCode = customPair,
+                    relayUrl = customUrl,
+                    roomId = ParentRemoteCrypto.deriveKeys(rawKey).roomId,
+                    version = "0.7.9",
+                    isTv = true,
+                    questions = 20,
+                    lastSeenAt = 1_700_000_000_000L
+                )
+            )
+
+            val loaded = ParentRemoteTunnel.loadSaved(bridge)
+            assertEquals(1, loaded.size)
+            assertEquals(customPair, loaded[0].pairCode)
+            assertEquals(customUrl, loaded[0].relayUrl)
+        } finally {
+            ParentRelayEndpoint.resetForTest()
+        }
+    }
 }

@@ -59,6 +59,7 @@
   "hub.roundCount": "1セット {count} 問",
   "child.defaultName": "お子さま",
   "child.switchTitle": "「{name}」に切り替え",
+  "child.switchBtn": "子どもを切替",
   "child.whoStudying": "だれが勉強する？",
   "child.needPinSuffix": "（パスコード）",
   "child.startWith": "スタート · {label}",

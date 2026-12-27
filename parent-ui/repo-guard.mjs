@@ -202,6 +202,32 @@ for (const file of allRuntimeKtFiles) {
   });
 }
 
+// 6b. 校验 :runtime 与 :parent-runtime 传给宿主 kvGet/kvSet/kvRemove 的键名必须带 rt_ 前缀，
+// 防止与 StoreRuntimeDocs / ParentHostBridgeImpl 的 ^rt_ 校验失配导致生产环境静默写库失败。
+const RT_KV_KEY_RE = /^rt_[a-zA-Z0-9._:-]{1,92}$/;
+const runtimeOnlyKtFiles = [
+  ...walk(join(repoRoot, 'app/native/runtime/src/main/java'), (_, name) => name.endsWith('.kt')),
+  ...walk(join(repoRoot, 'app/native/parent-runtime/src/main/java'), (_, name) => name.endsWith('.kt')),
+];
+for (const file of runtimeOnlyKtFiles) {
+  const rel = relative(repoRoot, file).replace(/\\/g, '/');
+  const clean = stripJsComments(readFileSync(file, 'utf8'));
+  const hasKvCall = /\bkv(?:Get|Set|Remove)\s*\(/.test(clean);
+  if (!hasKvCall) continue;
+  clean.split('\n').forEach((line, idx) => {
+    for (const m of line.matchAll(/\bconst\s+val\s+KV_[A-Z0-9_]+\s*=\s*"([^"]+)"/g)) {
+      if (!RT_KV_KEY_RE.test(m[1])) {
+        failures.push(`[runtime-kv-prefix] ${rel}:${idx + 1} 运行时 KV 键名 "${m[1]}" 必须以 rt_ 开头，否则宿主会静默拒绝读写`);
+      }
+    }
+    for (const m of line.matchAll(/\bkv(?:Get|Set|Remove)\s*\(\s*"([^"]+)"/g)) {
+      if (!RT_KV_KEY_RE.test(m[1])) {
+        failures.push(`[runtime-kv-prefix] ${rel}:${idx + 1} kvGet/kvSet/kvRemove 键名 "${m[1]}" 必须以 rt_ 开头`);
+      }
+    }
+  });
+}
+
 // 7. 校验四端多语言词条对齐、占位符一致、XML 转义合法
 const i18nCounts = runI18nGuard(failures);
 

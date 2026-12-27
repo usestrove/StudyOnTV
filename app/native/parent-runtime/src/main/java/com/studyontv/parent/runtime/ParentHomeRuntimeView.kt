@@ -1899,7 +1899,11 @@ object ParentHomeRuntimeView {
                     Toast.makeText(activity, "仅本地隐私版不支持远程连接", Toast.LENGTH_SHORT).show()
                     return
                 }
-                val parsedPair = ParentRemoteCrypto.parsePairCode(raw)
+                val parsedPair = ParentRemoteCrypto.parsePairCode(
+                    raw,
+                    defaultRelayUrl = ParentRelayEndpoint.currentDefaultRelayUrl(),
+                    allowEmptyRelayUrl = true
+                )
                 if (parsedPair == null) {
                     Toast.makeText(activity, "配对码格式无效", Toast.LENGTH_SHORT).show()
                     return

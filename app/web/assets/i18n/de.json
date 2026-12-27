@@ -59,6 +59,7 @@
   "hub.roundCount": "{count} pro Runde",
   "child.defaultName": "Kind",
   "child.switchTitle": "Zu „{name}“ wechseln",
+  "child.switchBtn": "Kind wechseln",
   "child.whoStudying": "Wer lernt gerade?",
   "child.needPinSuffix": " (PIN)",
   "child.startWith": "Start · {label}",

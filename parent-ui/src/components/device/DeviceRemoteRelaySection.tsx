@@ -1,8 +1,8 @@
 import { t, useI18n } from '@/i18n';
-import { useEffect, useRef } from 'react';
+import { useRef } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { api } from '@/api';
+import { api, getHost } from '@/api';
 import { Switch } from '@/components/ui/switch';
 import { ListGroup, ListRow } from '@/components/ui/list';
 
@@ -22,20 +22,52 @@ type ParentBridge = {
 
 const PARENT_APP_ZH_URL = 'https://www.pgyer.com/tilegetijiazhangduan';
 const PARENT_APP_GLOBAL_URL = 'https://github.com/chadyi/StudyOnTV/releases';
+const PROMPT_DISMISS_PREFIX = 'sotv_remote_prompt_dismissed_';
 
-function parentBridge(): ParentBridge | null {
+export function parentBridge(): ParentBridge | null {
   if (typeof window === 'undefined') return null;
   const b = (window as unknown as { StudyOnTVParent?: ParentBridge }).StudyOnTVParent;
   return b && typeof b.runtimeCall === 'function' ? b : null;
 }
 
+export function canOfferRemoteRelay(relay: RelayState | undefined): boolean {
+  if (!relay || relay.localOnly) return false;
+  if (relay.defaultRelayUrl === '' && !relay.relayUrl && !relay.enabled) return false;
+  return true;
+}
+
+function promptDismissKey(device?: any): string {
+  const id = String(device?.id || device?.deviceId || getHost() || '').trim();
+  return id ? `${PROMPT_DISMISS_PREFIX}${id}` : '';
+}
+
+export function isRemoteRelayPromptDismissed(device?: any): boolean {
+  const key = promptDismissKey(device);
+  if (!key) return false;
+  try {
+    return window.localStorage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function markRemoteRelayPromptDismissed(device?: any) {
+  const key = promptDismissKey(device);
+  if (!key) return;
+  try {
+    window.localStorage.setItem(key, '1');
+  } catch {
+    /* 非安全上下文或隐私模式可能禁用 localStorage */
+  }
+}
+
 /** 将设备的远程加密配对凭据静默同步到已安装的家长端 App，家长无需手动复制配对码。 */
-export function syncRemoteRelayToParentApp(relay: RelayState | undefined, device?: any) {
+export function syncRemoteRelayToParentApp(relay: RelayState | undefined, device?: any): boolean {
   const b = parentBridge();
-  if (!b?.runtimeCall || !relay || relay.localOnly) return;
+  if (!b?.runtimeCall || !relay || relay.localOnly) return false;
   try {
     if (relay.enabled && relay.pairCode) {
-      b.runtimeCall(
+      const raw = b.runtimeCall(
         'saveRemotePair',
         JSON.stringify({
           pairCode: relay.pairCode,
@@ -44,26 +76,19 @@ export function syncRemoteRelayToParentApp(relay: RelayState | undefined, device
           isTv: device?.flavor ? device.flavor === 'tv' : true,
         }),
       );
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.ok === false) return false;
+      }
+      return true;
     } else if (relay.enabled === false) {
       b.runtimeCall('removeRemotePair', '{}');
+      return true;
     }
   } catch {
     /* 旧版家长端宿主忽略未知桥接调用 */
   }
-}
-
-/** 家长端 App 局域网打开任意后台页时，静默同步远程加密配对凭据（无需访问设置页或复制配对码）。 */
-export function useParentRemoteRelaySync(sessionId: number, device?: any) {
-  const syncedRef = useRef('');
-  useEffect(() => {
-    if (!device || device.localOnly || !parentBridge()?.runtimeCall) return;
-    const key = `${sessionId}:${device.name || ''}:${device.version || ''}`;
-    if (syncedRef.current === key) return;
-    syncedRef.current = key;
-    api('/api/remote-relay')
-      .then((res: RelayState) => syncRemoteRelayToParentApp(res, device))
-      .catch(() => {});
-  }, [sessionId, device?.localOnly, device?.name, device?.version]);
+  return false;
 }
 
 export default function DeviceRemoteRelaySection({
@@ -207,6 +232,7 @@ export default function DeviceRemoteRelaySection({
           disabled={!inParentApp || query.isLoading}
           onCheckedChange={checked => {
             if (!inParentApp) return;
+            if (!checked) markRemoteRelayPromptDismissed(device);
             const seq = ++reqSeqRef.current;
             update.mutate({ enabled: checked, seq });
           }}

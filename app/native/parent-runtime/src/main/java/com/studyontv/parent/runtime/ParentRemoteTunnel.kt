@@ -209,9 +209,10 @@ object ParentRemoteTunnel {
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             val pairCode = o.optString("pairCode").trim()
-            val fallbackUrl = defaultUrl.ifEmpty { o.optString("relayUrl").trim() }
-            val parsed = ParentRemoteCrypto.parsePairCode(pairCode, defaultRelayUrl = fallbackUrl, allowEmptyRelayUrl = true) ?: continue
-            val resolved = ParentRelayEndpoint.resolveForPair(pairCode, parsed.relayUrl)
+            val savedRelayUrl = o.optString("relayUrl").trim()
+            // 仅把官方默认地址传给 parsePairCode；若把已存的自建地址当作 defaultRelayUrl，会在官方地址为空时误裁掉 @自建地址
+            val parsed = ParentRemoteCrypto.parsePairCode(pairCode, defaultRelayUrl = defaultUrl, allowEmptyRelayUrl = true) ?: continue
+            val resolved = ParentRelayEndpoint.resolveForPair(pairCode, parsed.relayUrl.ifEmpty { savedRelayUrl })
             val keys = ParentRemoteCrypto.deriveKeys(parsed.rawKey)
             val id = o.optString("id").trim().ifEmpty { "remote:${keys.roomId.take(12)}" }
             out.add(
@@ -219,7 +220,7 @@ object ParentRemoteTunnel {
                     id = id,
                     name = o.optString("name").trim().ifEmpty { "远程设备" },
                     pairCode = parsed.normalizedCode,
-                    relayUrl = resolved.relayUrl.ifEmpty { parsed.relayUrl },
+                    relayUrl = resolved.relayUrl.ifEmpty { parsed.relayUrl.ifEmpty { savedRelayUrl } },
                     roomId = keys.roomId,
                     version = LanDeviceUpgrader.cleanVersion(o.optString("version")),
                     isTv = o.optBoolean("isTv", true),
@@ -279,13 +280,14 @@ object ParentRemoteTunnel {
         }
         val parsed = ParentRemoteCrypto.parsePairCode(
             rawPairCode,
-            defaultRelayUrl = ParentRelayEndpoint.currentDefaultRelayUrl().ifEmpty { existing?.relayUrl.orEmpty() },
+            defaultRelayUrl = ParentRelayEndpoint.currentDefaultRelayUrl(),
             allowEmptyRelayUrl = true
         ) ?: return ProbeResult(ok = false, online = false, error = "配对码格式无效")
-        var resolved = ParentRelayEndpoint.resolveForPair(rawPairCode, parsed.relayUrl)
+        val fallbackRelayUrl = parsed.relayUrl.ifEmpty { existing?.relayUrl.orEmpty() }
+        var resolved = ParentRelayEndpoint.resolveForPair(rawPairCode, fallbackRelayUrl)
         if (resolved.usingOfficial && resolved.maintenanceMessage == null && resolved.relayUrl.isEmpty()) {
             ParentRelayEndpoint.refresh(bridge, force = true)
-            resolved = ParentRelayEndpoint.resolveForPair(rawPairCode, parsed.relayUrl)
+            resolved = ParentRelayEndpoint.resolveForPair(rawPairCode, fallbackRelayUrl)
         }
         if (resolved.maintenanceMessage != null) {
             return ProbeResult(ok = false, online = false, device = existing, error = resolved.maintenanceMessage!!, relayUnreachable = true)
@@ -298,7 +300,7 @@ object ParentRemoteTunnel {
         var latest = probeWithUrl(bridge, parsed, resolved.relayUrl, timeoutMs, existing, context, internetProbe)
         if (!latest.ok && (resolved.usingOfficial || ParentRelayEndpoint.current() == null)) {
             ParentRelayEndpoint.refresh(bridge, force = true)
-            val updated = ParentRelayEndpoint.resolveForPair(rawPairCode, parsed.relayUrl)
+            val updated = ParentRelayEndpoint.resolveForPair(rawPairCode, fallbackRelayUrl)
             if (updated.maintenanceMessage != null) {
                 return ProbeResult(ok = false, online = false, device = existing, error = updated.maintenanceMessage, relayUnreachable = true)
             }
@@ -486,13 +488,14 @@ object ParentRemoteTunnel {
         }
         val parsed = ParentRemoteCrypto.parsePairCode(
             rawPairCode,
-            defaultRelayUrl = ParentRelayEndpoint.currentDefaultRelayUrl().ifEmpty { existing?.relayUrl.orEmpty() },
+            defaultRelayUrl = ParentRelayEndpoint.currentDefaultRelayUrl(),
             allowEmptyRelayUrl = true
         ) ?: return ApiCallResult(false, 400, error = "配对码格式无效")
-        var resolved = ParentRelayEndpoint.resolveForPair(rawPairCode, parsed.relayUrl)
+        val fallbackRelayUrl = parsed.relayUrl.ifEmpty { existing?.relayUrl.orEmpty() }
+        var resolved = ParentRelayEndpoint.resolveForPair(rawPairCode, fallbackRelayUrl)
         if (resolved.usingOfficial && resolved.maintenanceMessage == null && resolved.relayUrl.isEmpty()) {
             ParentRelayEndpoint.refresh(bridge, force = true)
-            resolved = ParentRelayEndpoint.resolveForPair(rawPairCode, parsed.relayUrl)
+            resolved = ParentRelayEndpoint.resolveForPair(rawPairCode, fallbackRelayUrl)
         }
         if (resolved.maintenanceMessage != null || resolved.relayUrl.isEmpty()) {
             return ApiCallResult(false, 503, error = resolved.maintenanceMessage ?: MAINTENANCE_MESSAGE, relayUnreachable = true)
@@ -502,7 +505,7 @@ object ParentRemoteTunnel {
         var latest = invokeSingleApiWithUrl(bridge, parsed, resolved.relayUrl, method, path, bodyJson, timeoutMs, existing, context, internetProbe)
         if (!latest.ok && latest.status == 0 && (resolved.usingOfficial || ParentRelayEndpoint.current() == null)) {
             ParentRelayEndpoint.refresh(bridge, force = true)
-            val updated = ParentRelayEndpoint.resolveForPair(rawPairCode, parsed.relayUrl)
+            val updated = ParentRelayEndpoint.resolveForPair(rawPairCode, fallbackRelayUrl)
             if (updated.maintenanceMessage != null) {
                 return ApiCallResult(false, 503, error = updated.maintenanceMessage, relayUnreachable = true)
             }

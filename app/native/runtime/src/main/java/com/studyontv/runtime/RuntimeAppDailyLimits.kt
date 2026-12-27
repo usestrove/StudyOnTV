@@ -17,8 +17,8 @@ object RuntimeAppDailyLimits {
     const val MAX_APPS = 100
     const val MIN_MINUTES = 1
     const val MAX_MINUTES = 480
-    internal const val KV_LIMITS_COMPAT = "cfg_app_daily_limits"
-    internal const val KV_USAGE = "app_daily_usage"
+    internal const val KV_LIMITS_COMPAT = "rt_cfg_app_daily_limits"
+    internal const val KV_USAGE = "rt_app_daily_usage"
     private const val MAX_TICK_DELTA_MS = 10_000L
 
     private val PACKAGE_RE = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$")
@@ -27,6 +27,7 @@ object RuntimeAppDailyLimits {
     @Volatile private var lastBypassed: Boolean = false
     @Volatile private var trackingPkg: String? = null
     @Volatile private var lastTrackElapsedMs: Long = 0L
+    @Volatile private var lastBlockedPkg: String? = null
 
     /** 允许单测注入单调时钟与墙钟；生产环境使用 Android SystemClock / System.currentTimeMillis。 */
     var elapsedMsProvider: () -> Long = {
@@ -93,6 +94,76 @@ object RuntimeAppDailyLimits {
     fun noteAccessDecision(pkg: String?, bypassed: Boolean) {
         lastBypassPkg = pkg
         lastBypassed = bypassed
+    }
+
+    fun noteBlockedResult(pkg: String?, blocked: Boolean, @Suppress("UNUSED_PARAMETER") byDailyLimit: Boolean = false) {
+        if (blocked && !pkg.isNullOrEmpty()) {
+            lastBlockedPkg = pkg
+        } else if (!blocked && !pkg.isNullOrEmpty() && pkg == lastBlockedPkg) {
+            lastBlockedPkg = null
+        }
+    }
+
+    /**
+     * 全屏 GateActivity 弹出后 `ownForeground=true` 会清空宿主 `appRestrictedNow`，
+     * 当学习页明确带着 `reason=app_restricted` 查询状态时，若最近拦截的应用当前仍处于受限状态，补回受限信息。
+     */
+    fun activeBlockedInfoForGate(bridge: HostBridge?, config: JSONObject?, learning: JSONObject? = null): JSONObject? {
+        if (bridge == null || config == null) return null
+        val pkg = lastBlockedPkg?.takeIf { it.isNotEmpty() } ?: return null
+        val unlimited = learning?.optJSONObject("override")?.optString("mode") == "indefinite"
+        val inExempt = learning?.optJSONObject("activePoint")?.optString("mode") == "exempt"
+        if (!config.optBoolean("supervisionEnabled", true) || unlimited || inExempt || isWhitelisted(config, pkg)) {
+            lastBlockedPkg = null
+            return null
+        }
+        val byList = isBlockedByAccessList(config, pkg)
+        val limitMin = limitsOf(bridge)[pkg]
+        val usedMs = if (limitMin != null) usedMsOf(bridge, pkg) else 0L
+        val byLimit = limitMin != null && usedMs >= limitMin.toLong() * 60_000L
+        if (!byList && !byLimit) {
+            lastBlockedPkg = null
+            return null
+        }
+        val label = resolveAppLabel(bridge, pkg)
+        val out = JSONObject().put("package", pkg).put("name", label)
+        if (!byList && limitMin != null) {
+            out.put("reason", "daily_limit")
+                .put("limitMinutes", limitMin)
+                .put("usedSeconds", (usedMs / 1000L).coerceAtLeast(0L))
+        }
+        return out
+    }
+
+    private fun isWhitelisted(config: JSONObject, pkg: String): Boolean {
+        val arr = config.optJSONArray("watchWhitelist") ?: return false
+        for (i in 0 until arr.length()) {
+            if (arr.optString(i).trim() == pkg) return true
+        }
+        return false
+    }
+
+    private fun resolveAppLabel(bridge: HostBridge, pkg: String): String {
+        try {
+            val ctx = RuntimeOsController.currentKernel()?.appContext
+            if (ctx != null) {
+                val pm = ctx.packageManager
+                val info = pm.getApplicationInfo(pkg, android.content.pm.PackageManager.GET_META_DATA)
+                val label = pm.getApplicationLabel(info)?.toString()?.trim().orEmpty()
+                if (label.isNotEmpty()) return label
+            }
+        } catch (_: Throwable) { }
+        try {
+            val arr = org.json.JSONArray(bridge.installedAppsJson())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                if (obj.optString("packageName") == pkg) {
+                    val label = obj.optString("label").trim()
+                    if (label.isNotEmpty()) return label
+                }
+            }
+        } catch (_: Throwable) { }
+        return pkg
     }
 
     fun isLimitReached(bridge: HostBridge?, pkg: String?): Boolean {
@@ -169,6 +240,7 @@ object RuntimeAppDailyLimits {
         resetTracking()
         lastBypassPkg = null
         lastBypassed = false
+        lastBlockedPkg = null
     }
 
     fun usageSecondsSnapshot(bridge: HostBridge?): JSONObject {

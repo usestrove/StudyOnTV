@@ -35,8 +35,10 @@ class RuntimeDictationTest {
         override fun showGate(reason: String): Boolean = false
         override fun hideGates() {}
         override fun refreshGateNow() { refreshCalls++ }
-        override fun kvGet(key: String, childScoped: Boolean): String = kv[key].orEmpty()
+        override fun kvGet(key: String, childScoped: Boolean): String =
+            if (isValidRuntimeKvKey(key)) kv[key].orEmpty() else ""
         override fun kvSet(key: String, value: String, childScoped: Boolean): Boolean {
+            if (!isValidRuntimeKvKey(key)) return false
             kv[key] = value
             return true
         }

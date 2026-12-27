@@ -19,6 +19,7 @@
       $('lockNote').textContent = T('lock.restNote'); $('lockActions').innerHTML = ''; app.focusDefault(); return;
     }
     if (reason === 'settings') {
+      app.setTopNav('', '');
       $('lockTitle').textContent = T('lock.settingsTitle');
       $('lockDesc').textContent = T('lock.settingsDesc');
       $('lockNote').textContent = '';
@@ -28,6 +29,7 @@
       app.focusDefault(); return;
     }
     if (reason === 'app_restricted') {
+      app.setTopNav('', '');
       var restricted = state.restrictedApp || {};
       var appName = restricted.name ? restricted.name : '';
       if (restricted.reason === 'daily_limit') {
@@ -72,6 +74,7 @@
     $('lockNote').textContent = state.config.allDay ? '' : (app.scheduleText() ? T('lock.scheduleNote', { schedule: app.scheduleText() }) : '');
     if (reason === 'timeup' && (state.children || []).length > 1) {
       // 多个孩子时用「开始学习 · 名字」代替「开始答题」：谁开始就记在谁头上
+      app.setTopNav('', '');
       state.choosingChild = true;
       state.chosen = false;
       $('lockActions').innerHTML = '';

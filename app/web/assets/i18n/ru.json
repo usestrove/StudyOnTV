@@ -59,6 +59,7 @@
   "hub.roundCount": "{count} за раунд",
   "child.defaultName": "Ребёнок",
   "child.switchTitle": "Переключить на «{name}»",
+  "child.switchBtn": "Сменить ребёнка",
   "child.whoStudying": "Кто сейчас занимается?",
   "child.needPinSuffix": " (PIN)",
   "child.startWith": "Начать · {label}",

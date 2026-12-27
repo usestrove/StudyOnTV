@@ -1,5 +1,6 @@
 import { t } from '@/i18n';
 import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { CircleAlert, CircleCheck, CircleHelp } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/api';
@@ -10,6 +11,7 @@ import { ListRow } from '@/components/ui/list';
 import { cn } from '@/lib/utils';
 import type { CheckLevel, KeepAliveCheck } from '@/keepalive';
 import { buildCheckGuide } from './keepalive-guides';
+import { AdbSendButton, AdbSendOutput, useAdbSend } from './AdbSendButton';
 
 function levelStyle(level: CheckLevel) {
   if (level === 'ok') return { Icon: CircleCheck, label: t('device.t137'), className: 'text-status-success' };
@@ -36,8 +38,12 @@ export async function copyCommand(text: string) {
 /** 一项自检：点开在原位看原因与处理办法，不弹窗。 */
 export default function DeviceCheckRow({ check, device }: { check: KeepAliveCheck; device: any }) {
   const [open, setOpen] = useState(false);
+  const client = useQueryClient();
   const { Icon, label, className } = levelStyle(check.level);
   const guide = check.level !== 'ok' ? buildCheckGuide(check.id, device) : {};
+  const adb = useAdbSend(guide.adbCommand || '', () => {
+    void client.invalidateQueries({ queryKey: ['device'] });
+  });
   const shell = getParentShell();
   const hasAdbBridge = !!shell?.openAdbFix;
 
@@ -67,9 +73,12 @@ export default function DeviceCheckRow({ check, device }: { check: KeepAliveChec
           {check.level !== 'ok' && (
             <div className="flex flex-wrap justify-end gap-2">
               {guide.adbCommand && (
-                <Button size="sm" variant="outline" onClick={() => copyCommand(guide.adbCommand!)}>
-                  {t('device.guardCopyCmd')}
-                </Button>
+                <>
+                  <AdbSendButton pending={adb.pending} onSend={adb.send} />
+                  <Button size="sm" variant="outline" onClick={() => copyCommand(guide.adbCommand!)}>
+                    {t('device.guardCopyCmd')}
+                  </Button>
+                </>
               )}
               {hasAdbBridge ? (
                 <Button size="sm" onClick={() => shell?.openAdbFix?.()}>
@@ -84,6 +93,7 @@ export default function DeviceCheckRow({ check, device }: { check: KeepAliveChec
               )}
             </div>
           )}
+          <AdbSendOutput output={adb.output} />
         </div>
       )}
     </div>

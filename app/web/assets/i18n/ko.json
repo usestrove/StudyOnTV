@@ -59,6 +59,7 @@
   "hub.roundCount": "라운드당 {count}문제",
   "child.defaultName": "아이",
   "child.switchTitle": "\"{name}\"(으)로 전환",
+  "child.switchBtn": "아이 전환",
   "child.whoStudying": "누가 공부하고 있나요?",
   "child.needPinSuffix": " (PIN)",
   "child.startWith": "시작 · {label}",

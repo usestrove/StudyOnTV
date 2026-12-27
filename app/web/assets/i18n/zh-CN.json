@@ -59,6 +59,7 @@
   "hub.roundCount": "每组 {count} 题",
   "child.defaultName": "该孩子",
   "child.switchTitle": "切换到「{name}」",
+  "child.switchBtn": "切换孩子",
   "child.whoStudying": "是谁在学？",
   "child.needPinSuffix": "（需密码）",
   "child.startWith": "开始学习 · {label}",

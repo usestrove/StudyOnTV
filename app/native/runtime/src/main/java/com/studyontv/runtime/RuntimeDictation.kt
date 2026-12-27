@@ -23,7 +23,7 @@ object RuntimeDictation {
     const val STATE_PAUSED = "paused"
     const val STATE_ANSWERS = "answers"
 
-    private const val KV_LAST_KEY = "dictation_last"
+    private const val KV_LAST_KEY = "rt_dictation_last"
     private const val MAX_ITEMS = 100
     private const val MAX_ITEM_LENGTH = 120
     private const val PAUSED_EXPIRE_MS = 30L * 60_000L

@@ -48,7 +48,7 @@ export default function SecuritySettings({
       <DeviceBackupSection />
       <ListGroup>
         <ListFold id="setting-logs" title={t('v4.advancedLogs')}>
-          <LogsPage sessionId={sessionId} />
+          <LogsPage sessionId={sessionId} device={deviceData} localOnly={effectiveLocalOnly} />
         </ListFold>
       </ListGroup>
     </div>
