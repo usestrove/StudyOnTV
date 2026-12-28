@@ -27,12 +27,14 @@ class GateOverlay(
     private var container: FrameLayout? = null
     private var web: WebView? = null
     private val inlineInput = GateOverlayInput(context)
+    private val parentHandoff = GateParentHandoff(context, handler)
     @Volatile private var attached = false
     private var currentReason = ""
     private var currentUrl = ""
     private var blankRetries = 0
     private val remote = RemoteKeys { Bridge().openParent() }
     val isShowing: Boolean get() = attached
+    val isShowingAdmin: Boolean get() = attached && parentHandoff.inOverlayAdmin
     val hasCachedWebView: Boolean get() = web != null
     @Volatile var lastError: String = ""
         private set
@@ -142,7 +144,19 @@ class GateOverlay(
         destroy()
     }
 
-    private fun cancelProbeTasks() { handler.removeCallbacks(verifyVisibility); handler.removeCallbacks(probePageTask); handler.removeCallbacks(reloadPageTask) }
+    private fun cancelPageLoadTasks() { handler.removeCallbacks(probePageTask); handler.removeCallbacks(reloadPageTask) }
+    private fun cancelProbeTasks() { handler.removeCallbacks(verifyVisibility); cancelPageLoadTasks(); parentHandoff.cancelPending() }
+
+    private fun enterOverlayAdmin() {
+        val view = web ?: return
+        cancelPageLoadTasks(); dismissInlineInput(notifyCancel = false)
+        if (view.width > 0 && view.height > 0) verifiedVisible = true
+        pageReady = true; currentUrl = parentHandoff.enterAdmin(view)
+    }
+
+    private fun exitOverlayAdmin() {
+        web?.let { currentUrl = parentHandoff.exitAdmin(it, currentReason) }
+    }
 
     private fun fail(kind: String, detail: String) {
         lastErrorKind = kind
@@ -151,6 +165,7 @@ class GateOverlay(
 
     fun show(reason: String): Boolean {
         if (attached) {
+            if (parentHandoff.inOverlayAdmin) return true
             // 已经挂载时管控原因变化（例如答题页中途跳进系统设置变成 settings，或恢复为 timeup）也要切换目标路由
             if (reason != currentReason) {
                 currentReason = reason
@@ -188,7 +203,7 @@ class GateOverlay(
             created.setOnKeyListener { _, _, event ->
                 val hostRef = container
                 (hostRef != null && DebugCaptureOverlay.handleOverlayKey(context, hostRef, { currentReason }, event)) ||
-                    handleFallbackVolumeKey(event) || remote.handle(created, event)
+                    handleFallbackVolumeKey(event) || parentHandoff.handleKey(created, event, ::exitOverlayAdmin) { remote.handle(created, event) }
             }
             // 老电视（斐讯 T1 等）在 WebView 还没 attach 时就开始加载，挂到悬浮层后容易一直是黑屏。
             // 先创建空的 WebView，addView 成功后再 loadUrl；必要时用软件层兜底。
@@ -276,8 +291,8 @@ class GateOverlay(
 
     fun hide() {
         if (web == null) return
-        // 页面空白或渲染进程异常的 WebView 绝不缓存 60 秒复用，立即销毁避免下次弹出继续白/蓝屏
-        if (lastErrorKind == "page-blank" || lastErrorKind == "render-gone" || !pageReady) {
+        // 页面空白、渲染进程异常或曾加载过 /admin/ 兜底页的 WebView 绝不缓存复用，立即销毁避免下次露出管理页或白屏
+        if (GateParentHandoff.shouldDestroyOnHide(parentHandoff.inOverlayAdmin, lastErrorKind, pageReady)) {
             destroy()
             return
         }
@@ -288,7 +303,7 @@ class GateOverlay(
 
     fun destroy() {
         handler.removeCallbacks(release); releaseScheduled = false
-        cancelProbeTasks()
+        cancelProbeTasks(); parentHandoff.reset()
         val view = web ?: return
         suspendInternal(notifyCancel = false)
         MediaPause.release(context)
@@ -418,15 +433,7 @@ class GateOverlay(
         @JavascriptInterface fun runtimeCall(action: String, payloadJson: String): String =
             RuntimeManager.withFallback { it.handleBridge(action, payloadJson) }.orEmpty()
         @JavascriptInterface fun updateInfo(): String = ""
-        @JavascriptInterface fun openParent() {
-            handler.post {
-                val exitSplit = Foreground.hasMultiWindowActivity() && goHome?.invoke() == true
-                GateService.hideGates()
-                hide()
-                val launch = Runnable { context.startActivity(Intent(context, ParentActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                if (exitSplit) handler.postDelayed(launch, 180) else launch.run()
-            }
-        }
+        @JavascriptInterface fun openParent() { handler.post { parentHandoff.openParent({ attached }, goHome, ::hide, ::enterOverlayAdmin) } }
         @JavascriptInterface fun askParentPassword() {
             handler.post {
                 val allowed = try { DeviceRuntime.store.config().optBoolean("allowQuizUnlock", false) } catch (_: Throwable) { false }

@@ -253,6 +253,7 @@
     if (typeof window.setTimeout === 'function') window.setTimeout(function () { state.fontKey = ''; app.applyFont(); }, 250);
     // 启动时显示已缓存的更新信息（原生层在页面加载前拿到结果时，回调会丢失）
     try { var cached = app.nativeCall('updateInfo'); if (cached) window.SOTV_UPDATE(JSON.parse(cached)); } catch (e) {}
+    if (app.pollRuntimeTextInput) app.pollRuntimeTextInput();
     route();
     window.setInterval(pollTick, 2000);
   }
@@ -326,9 +327,14 @@
     },
     state: state
   };
-  window.SOTV_PAUSE = function () { rt.pagePaused = true; rt.pollGeneration++; };
+  window.SOTV_PAUSE = function () {
+    rt.pagePaused = true;
+    rt.pollGeneration++;
+    if (rt.parentFallbackTimer) { window.clearTimeout(rt.parentFallbackTimer); rt.parentFallbackTimer = null; }
+  };
   window.SOTV_RESUME = function () {
     rt.pagePaused = false;
+    if (app.pollRuntimeTextInput) app.pollRuntimeTextInput();
     if (document.readyState === 'complete' && !state.busy && state.screen !== 'pair') resumeSync();
   };
   document.addEventListener('visibilitychange', function () { if (document.hidden) rt.pollGeneration++; });

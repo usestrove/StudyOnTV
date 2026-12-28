@@ -25,7 +25,7 @@ open class MainActivity : Activity() {
     private var page = "quiz"
     private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
     private val clearCameraChooserTask = Runnable { cameraChooserActive = false; GateService.refreshNow() }
-    private val remote = RemoteKeys { startActivity(Intent(this, ParentActivity::class.java)) }
+    private val remote = RemoteKeys { GateService.onOpeningParent(); startActivity(Intent(this, ParentActivity::class.java)) }
 
     private fun handleWatchdogRevive(intent: Intent?): Boolean {
         if (this is GateActivity) return false

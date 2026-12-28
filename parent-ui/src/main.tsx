@@ -27,8 +27,11 @@ import TvRemoteSheet from './components/remote/TvRemoteSheet';
 import PanelSearchDialog from './PanelSearchDialog';
 import type { SearchEntry } from './panel-search';
 import { consumeUpgradeNotice } from './lib/upgrade-notice';
+import { installOverlayFallbackBridge } from './lib/overlay-fallback';
 import RemoteRelayPromptDialog from './components/device/RemoteRelayPromptDialog';
 import './styles.css';
+
+installOverlayFallbackBridge();
 
 const StudyPage = lazy(() => import('./StudyPage'));
 const RulesPage = lazy(() => import('./RulesPage'));

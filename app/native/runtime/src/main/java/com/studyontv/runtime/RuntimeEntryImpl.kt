@@ -71,7 +71,7 @@ class RuntimeEntryImpl : RuntimeModule {
     }
 
     override fun createActivityDelegate(slot: String, activity: Activity): OsActivityDelegate? =
-        if (kernelAttached) RuntimeOsController.createActivityDelegate(slot, activity) else null
+        if (kernelAttached) RuntimeOsController.createActivityDelegate(slot, activity, gatePolicy) else null
 
     override fun onBroadcast(context: Context, slot: String, intent: Intent?): Boolean =
         if (kernelAttached) RuntimeOsController.onBroadcast(context, slot, intent) else false
@@ -84,6 +84,7 @@ class RuntimeEntryImpl : RuntimeModule {
         if (kernelAttached) RuntimeOsController.resetWhitelistProbe()
         RuntimeRecentApps.resetInMemoryState()
         RuntimeAppDailyLimits.resetInMemoryState()
+        RuntimeTvTextInput.resetInMemoryState()
         RuntimeRemoteRelay.start(bridge)
         RuntimeDictation.startRuntime(bridge)
         bridge.log("info", "Runtime", "runtime policy started: ${describe(bridge.env)}")
@@ -96,6 +97,7 @@ class RuntimeEntryImpl : RuntimeModule {
         if (kernelAttached) RuntimeOsController.resetWhitelistProbe()
         RuntimeRecentApps.resetInMemoryState()
         RuntimeAppDailyLimits.resetInMemoryState()
+        RuntimeTvTextInput.resetInMemoryState()
         RuntimeDictation.stopRuntime()
         RuntimeRemoteRelay.stop()
         bridge = null
@@ -158,6 +160,38 @@ class RuntimeEntryImpl : RuntimeModule {
                 .put("runtimeCode", runtimeCode)
                 .put("hostApi", hostApiVersion())
                 .toString()
+        }
+        if (action == "openParent") {
+            val kernel = if (kernelAttached) RuntimeOsController.currentKernel() else null
+            val parentCls = kernel?.componentClass("parent")
+                ?: return JSONObject().put("ok", false).put("handled", false).toString()
+            gatePolicy.beginParentLaunchGrace(gatePolicy.nowElapsedMs(), 3_000L)
+            return try {
+                kernel.appContext.startActivity(
+                    Intent(kernel.appContext, parentCls).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                JSONObject().put("ok", true).put("handled", true).toString()
+            } catch (t: Throwable) {
+                kernel.log("warn", "Gate", "runtime openParent startActivity failed: ${t.javaClass.simpleName}: ${t.message ?: ""}")
+                JSONObject().put("ok", false).put("handled", true).put("fallbackAdmin", true).toString()
+            }
+        }
+        if (action == "enterOverlayAdmin") {
+            gatePolicy.setOverlayAdminActive(true)
+            bridge?.log("warn", "Gate", "ParentActivity blocked or delayed, falling back to in-overlay /admin/ (runtime)")
+            return JSONObject().put("ok", true).toString()
+        }
+        if (action == "exitOverlayAdmin") {
+            gatePolicy.setOverlayAdminActive(false)
+            return JSONObject().put("ok", true).toString()
+        }
+        if (action == "openTextInput") {
+            val kernel = (if (kernelAttached) RuntimeOsController.currentKernel() else null)
+                ?: return JSONObject().put("ok", false).put("handled", false).toString()
+            return RuntimeTvTextInput.open(kernel, gatePolicy, payloadJson)
+        }
+        if (action == "takeTextInputResult") {
+            return RuntimeTvTextInput.takeResult(payloadJson)
         }
         return null
     }

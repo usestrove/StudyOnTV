@@ -128,7 +128,7 @@
       else if (app.toggleInlineVoice) app.toggleInlineVoice();
     }
     if (action === 'handwrite') {
-      if (app.isTv()) app.nativeCall('answerInput', [false]);
+      if (app.isTv()) openRuntimeTextInput({ draft: '', prompt: '' }, function () { app.nativeCall('answerInput', [false]); });
       else if (app.toggleInlineHandwrite) app.toggleInlineHandwrite();
     }
     if (action === 'photo' && app.openPhotoInput) app.openPhotoInput();
@@ -136,7 +136,11 @@
     if (action === 'hw-undo' && app.undoInlineHandwrite) app.undoInlineHandwrite();
     if (action === 'hw-clear' && app.clearInlineHandwrite) app.clearInlineHandwrite();
     if (action === 'choose-level') app.start(el.getAttribute('data-level'));
-    if (action === 'type-answer' && !state.busy) app.nativeCall('answerText', [state.draft ? state.draft.text : '', state.round && state.round.question ? state.round.question.q : '']);
+    if (action === 'type-answer' && !state.busy) {
+      var textDraft = state.draft ? state.draft.text : '';
+      var textPrompt = state.round && state.round.question ? state.round.question.q : '';
+      openRuntimeTextInput({ draft: textDraft, prompt: textPrompt }, function () { app.nativeCall('answerText', [textDraft, textPrompt]); });
+    }
     if (action === 'update-go') { var u = window.currentUpdate; if (u) app.nativeCall('installUpdate', [u.url, u.latest, u.notes || '']); }
     if (action === 'update-close') { $('updateTip').className = 'update-tip'; try { if (window.currentUpdate) window.localStorage.setItem('sotv_update_dismissed', window.currentUpdate.latest); } catch (e) {} if (el.classList.contains('focused')) focusDefault(); }
     if (action === 'parent-unlock') app.requestParentUnlock();
@@ -169,10 +173,89 @@
     if (action === 'quiz') { if (state.screen === 'pair') app.nativeCall('backToQuiz'); else if (app.isHubAvailable()) app.renderHub(); else app.start(); }
   }
 
+  function openParentFlow() {
+    var res = null;
+    try {
+      var raw = app.nativeCall('runtimeCall', ['openParent', '']);
+      if (raw) res = JSON.parse(raw);
+    } catch (e) {}
+    if (!res || !res.handled) {
+      app.nativeCall('openParent');
+      return;
+    }
+    function goFallback() {
+      rt.parentFallbackTimer = null;
+      if (rt.pagePaused || document.hidden) return;
+      app.nativeCall('runtimeCall', ['enterOverlayAdmin', '']);
+      window.location.href = '/admin/?overlay_fallback=1';
+    }
+    if (res.fallbackAdmin) { goFallback(); return; }
+    window.clearTimeout(rt.parentFallbackTimer);
+    rt.parentFallbackTimer = window.setTimeout(goFallback, 1200);
+  }
+
+  var RT_INPUT_KEY = 'sotv_rt_input_req';
+  function clearRuntimeInputState() {
+    rt.runtimeInputReqId = '';
+    window.clearInterval(rt.runtimeInputTimer);
+    rt.runtimeInputTimer = null;
+    try { window.localStorage.removeItem(RT_INPUT_KEY); } catch (e) {}
+  }
+
+  function pollRuntimeTextInput() {
+    var reqId = rt.runtimeInputReqId;
+    if (!reqId) {
+      try {
+        var saved = JSON.parse(window.localStorage.getItem(RT_INPUT_KEY) || 'null');
+        if (saved && saved.id && Date.now() - (saved.at || 0) < 180000) {
+          reqId = String(saved.id);
+          rt.runtimeInputReqId = reqId;
+          rt.runtimeInputAt = saved.at || Date.now();
+        } else if (saved) {
+          window.localStorage.removeItem(RT_INPUT_KEY);
+        }
+      } catch (e) {}
+    }
+    if (!reqId) return;
+    var res = null;
+    try {
+      var raw = app.nativeCall('runtimeCall', ['takeTextInputResult', reqId]);
+      if (raw) res = JSON.parse(raw);
+    } catch (e) {}
+    if (!res) return;
+    if (res.ready) {
+      clearRuntimeInputState();
+      if (res.accepted) window.SOTV_INPUT({ text: res.text || '' });
+      else window.SOTV_INPUT_CANCEL();
+    } else if (!res.pending && Date.now() - (rt.runtimeInputAt || 0) > 15000) {
+      clearRuntimeInputState();
+    }
+  }
+
+  function openRuntimeTextInput(opts, fallbackFn) {
+    if (app.isTv()) {
+      var res = null;
+      try {
+        var raw = app.nativeCall('runtimeCall', ['openTextInput', JSON.stringify(opts || {})]);
+        if (raw) res = JSON.parse(raw);
+      } catch (e) {}
+      if (res && res.handled && res.requestId) {
+        rt.runtimeInputReqId = String(res.requestId);
+        rt.runtimeInputAt = Date.now();
+        try { window.localStorage.setItem(RT_INPUT_KEY, JSON.stringify({ id: rt.runtimeInputReqId, at: rt.runtimeInputAt })); } catch (e) {}
+        window.clearInterval(rt.runtimeInputTimer);
+        rt.runtimeInputTimer = window.setInterval(pollRuntimeTextInput, 250);
+        return true;
+      }
+    }
+    if (typeof fallbackFn === 'function') fallbackFn();
+    return false;
+  }
+
   function bindEvents() {
     document.querySelector('.brand').addEventListener('click', function () {
       var now = Date.now(); rt.taps = now - rt.lastTap < 900 ? rt.taps + 1 : 1; rt.lastTap = now;
-      if (rt.taps >= 5) { rt.taps = 0; app.nativeCall('openParent'); }
+      if (rt.taps >= 5) { rt.taps = 0; openParentFlow(); }
     });
     document.addEventListener('click', function (event) {
       var el = event.target;
@@ -211,7 +294,7 @@
         var moved = move(dir);
         if (dir === 'up' && !moved && !event.repeat && state.screen !== 'pair') {
           var now = Date.now(); rt.upTaps = now - rt.lastUpTap < 900 ? rt.upTaps + 1 : 1; rt.lastUpTap = now;
-          if (rt.upTaps >= 5) { rt.upTaps = 0; app.nativeCall('openParent'); }
+          if (rt.upTaps >= 5) { rt.upTaps = 0; openParentFlow(); }
         } else if (!event.repeat) rt.upTaps = 0;
       } else if (event.keyCode === 13 || event.keyCode === 23) { if (!event.repeat) activate(); } else return;
       event.preventDefault();
@@ -224,5 +307,8 @@
   app.focusDefault = focusDefault;
   app.move = move;
   app.activate = activate;
+  app.openParent = openParentFlow;
+  app.openRuntimeTextInput = openRuntimeTextInput;
+  app.pollRuntimeTextInput = pollRuntimeTextInput;
   app.bindEvents = bindEvents;
 })();

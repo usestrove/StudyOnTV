@@ -64,6 +64,8 @@ class GateService : Service() {
     @Volatile internal var shuttingDown = false
     /** 遥控器电源键退出全屏学习页后的退让截止时间（elapsedRealtime），避免下一 tick 立刻重拉 */
     @Volatile internal var powerExitUntil = 0L
+    /** 锁屏连点 5 下切往家长管理页的交接宽限截止时间（elapsedRealtime），避免切页间隙立刻闪回锁屏 */
+    @Volatile internal var parentLaunchUntil = 0L
     internal var screenReceiverRegistered = false
     internal var accessibilityObserver: ContentObserver? = null
     internal var foregroundChannelCreated = false
@@ -249,6 +251,11 @@ class GateService : Service() {
     companion object {
         /** 一个监控能力都没有时，持续这么久才提示家长（避免刚开机 / 刚装完就弹） */
         internal const val CAPABILITY_GRACE_MS = 300_000L
+        /** 锁屏连点 5 下切入家长管理页的门卫宽限期与兜底等待时长 */
+        internal const val PARENT_LAUNCH_GRACE_MS = 2_500L
+        internal const val PARENT_FALLBACK_DELAY_MS = 1_200L
+
+        internal fun isParentLaunchGraceActive(now: Long, until: Long): Boolean = until > now
         // 字段名供 HomeNavigationUiRegression 反射读取，禁止改名
         @Volatile private var instance: GateService? = null
         @Volatile private var startVia = "app"
@@ -283,6 +290,7 @@ class GateService : Service() {
         }
 
         fun hasGate(): Boolean = WatchAccessibilityService.hasGate() || instance?.overlay?.isShowing == true
+        fun hasOverlayAdmin(): Boolean = WatchAccessibilityService.hasOverlayAdmin() || instance?.overlay?.isShowingAdmin == true
         fun presentedOverlay(): Boolean = instance?.overlay?.presenting() == true
         fun showNavigationBlocked(): Boolean = instance?.overlay?.showNavigationBlocked() == true
 
@@ -313,6 +321,7 @@ class GateService : Service() {
                 return
             }
             SystemSettingsGuard.revoke()
+            instance?.parentLaunchUntil = 0L
             if (isLearningActivity) {
                 instance?.let { service ->
                     service.fullscreenConfirmed = true
@@ -348,6 +357,14 @@ class GateService : Service() {
                 service.wasUsing = false
             }
             hideGates()
+        }
+
+        /** 锁屏入口拉起家长管理页前进入短暂交接宽限期，避免切页瞬间被门卫抢弹覆盖 */
+        fun onOpeningParent(graceMs: Long = PARENT_LAUNCH_GRACE_MS) {
+            instance?.let { service ->
+                service.parentLaunchUntil = SystemClock.elapsedRealtime() + graceMs.coerceAtLeast(0L)
+                service.wasUsing = false
+            }
         }
 
         /** 遥控器电源/休眠键退出全屏学习页时通知门卫进入短暂退让期（ST-002 / #143） */

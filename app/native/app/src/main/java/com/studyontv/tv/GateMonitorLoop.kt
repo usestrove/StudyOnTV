@@ -59,6 +59,9 @@ internal fun GateService.checkForegroundImpl() {
         countdown.hide()
         return
     }
+    if (GateService.isParentLaunchGraceActive(now, parentLaunchUntil)) {
+        wasUsing = false; lockedAudioBlockedNow = false; beatWatchImpl(false); countdown.hide(); return
+    }
     if (SystemSettingsGuard.active(now)) {
         settingsBlockedNow = false; freeNow = free; wasUsing = false; lockedAudioBlockedNow = false; beatWatchImpl(false)
         hideAllImpl(); countdown.hide()
@@ -243,6 +246,7 @@ internal fun GateService.checkForegroundImpl() {
 
 /** 确保 Gate 真的被弹出来（issue #110 / #122 / ST-002 / ST-101）。 */
 internal fun GateService.ensureGateVisibleImpl(state: GateTickState) {
+    if (GateService.hasOverlayAdmin()) return
     val now = state.at
     val gateReason = state.gateReason
     val canOverlay = state.canOverlay

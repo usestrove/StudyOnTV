@@ -103,7 +103,7 @@
   function pair() {
     var raw = app.nativeCall('lanInfo'), info;
     try { info = JSON.parse(raw); } catch (e) {}
-    if (!info) { app.nativeCall('openParent'); return; }
+    if (!info) { if (app.openParent) app.openParent(); else app.nativeCall('openParent'); return; }
     app.show('pair');
     var port = info.port || window.location.port || 8080;
     var localUrl = 'http://127.0.0.1:' + port + '/admin/';
@@ -145,7 +145,11 @@
     window.setTimeout(function () {
       if (state.unlockPendingAt === pendingAt) { state.unlockPending = false; state.unlockPendingAt = 0; }
     }, 180000);
-    app.nativeCall('askParentPassword');
+    if (app.openRuntimeTextInput) {
+      app.openRuntimeTextInput({ draft: '', prompt: '', passwordMode: true }, function () { app.nativeCall('askParentPassword'); });
+    } else {
+      app.nativeCall('askParentPassword');
+    }
   }
 
   function requestSettingsUnlock() {
@@ -156,7 +160,11 @@
     window.setTimeout(function () {
       if (state.settingsUnlockPendingAt === settingsPendingAt) { state.settingsUnlockPending = false; state.settingsUnlockPendingAt = 0; }
     }, 180000);
-    app.nativeCall('askSettingsPassword');
+    if (app.openRuntimeTextInput) {
+      app.openRuntimeTextInput({ draft: '', prompt: '', passwordMode: true }, function () { app.nativeCall('askSettingsPassword'); });
+    } else {
+      app.nativeCall('askSettingsPassword');
+    }
   }
 
   function handleUnlockInput(result) {

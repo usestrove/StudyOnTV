@@ -1,6 +1,7 @@
 package com.studyontv.tv
 
 import android.content.Context
+import android.os.Build
 import android.text.InputType
 import android.view.Gravity
 import android.view.KeyEvent
@@ -81,6 +82,7 @@ internal class GateOverlayInput(private val context: Context) {
         edit.minLines = if (passwordMode) 1 else 2
         edit.maxLines = if (passwordMode) 1 else 5
         edit.gravity = Gravity.TOP or Gravity.START
+        if (Build.VERSION.SDK_INT >= 21) edit.showSoftInputOnFocus = true
         TvUi.field(edit)
         edit.setText(draft)
         edit.setSelection(edit.text.length)
@@ -94,11 +96,16 @@ internal class GateOverlayInput(private val context: Context) {
             }
         }
         edit.setOnKeyListener { _, keyCode, event ->
-            if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
-                commit(edit, targetWeb, accepted = false)
-                true
-            } else {
-                false
+            when {
+                keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP -> {
+                    commit(edit, targetWeb, accepted = false)
+                    true
+                }
+                shouldSummonKeyboardOnKey(keyCode, event.action, isSoftKeyboardActive(context, edit)) -> {
+                    showKeyboard(edit)
+                    true
+                }
+                else -> false
             }
         }
         content.addView(edit, LinearLayout.LayoutParams(-1, -2).apply { topMargin = (8 * dp).toInt() })
@@ -135,7 +142,7 @@ internal class GateOverlayInput(private val context: Context) {
         edit.requestFocus()
         edit.post {
             if (editor !== edit) return@post
-            if (language != null) toggleVoice(language) else showKeyboard(edit)
+            if (language != null) toggleVoice(language) else showKeyboard(edit, retryDelayed = true, logDiag = true)
         }
     }
 
@@ -162,12 +169,17 @@ internal class GateOverlayInput(private val context: Context) {
         }
     }
 
-    private fun showKeyboard(edit: EditText) {
+    private fun showKeyboard(edit: EditText, retryDelayed: Boolean = false, logDiag: Boolean = false) {
         if (editor !== edit) return
         voice?.cancel()
-        edit.requestFocus()
-        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        imm?.showSoftInput(edit, 0)
+        requestSoftKeyboard(
+            context = context,
+            edit = edit,
+            isStillActive = { editor === edit },
+            retryDelayed = retryDelayed,
+            logDiag = logDiag,
+            source = "overlay"
+        )
     }
 
     private fun commit(edit: EditText, targetWeb: WebView, accepted: Boolean) {
@@ -227,6 +239,93 @@ internal class GateOverlayInput(private val context: Context) {
         if (notifyCancel) {
             targetWeb?.post {
                 try { targetWeb.evaluateJavascript("window.SOTV_INPUT_CANCEL&&SOTV_INPUT_CANCEL()", null) } catch (_: Throwable) { }
+            }
+        }
+    }
+
+    companion object {
+        private const val KEYBOARD_RETRY_DELAY_MS = 160L
+
+        internal fun formatImeSummary(packages: List<String>): String =
+            if (packages.isEmpty()) "none" else "${packages.size}[${packages.take(4).joinToString(",")}]"
+
+        internal fun shouldSummonKeyboardOnKey(keyCode: Int, action: Int, keyboardActive: Boolean): Boolean {
+            if (action != KeyEvent.ACTION_UP) return false
+            return when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_CENTER -> true
+                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> !keyboardActive
+                else -> false
+            }
+        }
+
+        internal fun isSoftKeyboardActive(context: Context, edit: EditText): Boolean {
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return false
+            return try { imm.isActive(edit) } catch (_: Exception) { false }
+        }
+
+        private fun attemptSoftKeyboard(
+            context: Context,
+            edit: EditText,
+            allowToggle: Boolean,
+            logDiag: Boolean,
+            deferLogOnFail: Boolean,
+            source: String
+        ): Boolean {
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            if (imm == null) {
+                if (logDiag && !deferLogOnFail) Diag.warn("Input", "$source keyboard imm=null")
+                return false
+            }
+            val wasActive = try { imm.isActive(edit) } catch (_: Exception) { false }
+            if (!wasActive) {
+                try { imm.restartInput(edit) } catch (_: Exception) { }
+            }
+            val implicit = try { imm.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT) } catch (_: Exception) { false }
+            val forced = if (!implicit) try { imm.showSoftInput(edit, InputMethodManager.SHOW_FORCED) } catch (_: Exception) { false } else false
+            var toggled = false
+            if (!implicit && !forced && allowToggle) {
+                @Suppress("DEPRECATION")
+                try {
+                    imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0)
+                    toggled = true
+                } catch (_: Exception) { }
+            }
+            val activeAfter = try { imm.isActive(edit) } catch (_: Exception) { false }
+            val ok = implicit || forced || activeAfter
+            if (logDiag && (!deferLogOnFail || ok)) {
+                val imes = try { imm.enabledInputMethodList.map { it.packageName } } catch (_: Exception) { emptyList() }
+                Diag.info(
+                    "Input",
+                    "$source keyboard focus=${edit.hasFocus()} winFocus=${edit.hasWindowFocus()} active=$wasActive->$activeAfter implicit=$implicit forced=$forced toggle=$toggled imes=${formatImeSummary(imes)}"
+                )
+            }
+            return ok
+        }
+
+        /**
+         * 统一软键盘拉起策略：先确保焦点与输入连接就绪，依次尝试 SHOW_IMPLICIT / SHOW_FORCED；
+         * 首次拉起若因窗口刚获取焦点或电视输入法绑定偏慢失败，160ms 后补试并在最终仍失败时兜底 toggleSoftInput。
+         */
+        internal fun requestSoftKeyboard(
+            context: Context,
+            edit: EditText,
+            isStillActive: () -> Boolean,
+            retryDelayed: Boolean = false,
+            logDiag: Boolean = false,
+            source: String = "input"
+        ) {
+            if (!isStillActive()) return
+            edit.requestFocus()
+            edit.post {
+                if (!isStillActive()) return@post
+                val ok = attemptSoftKeyboard(context, edit, allowToggle = !retryDelayed, logDiag = logDiag, deferLogOnFail = retryDelayed, source = source)
+                if (retryDelayed && !ok && isStillActive()) {
+                    edit.postDelayed({
+                        if (isStillActive()) {
+                            attemptSoftKeyboard(context, edit, allowToggle = true, logDiag = logDiag, deferLogOnFail = false, source = source)
+                        }
+                    }, KEYBOARD_RETRY_DELAY_MS)
+                }
             }
         }
     }

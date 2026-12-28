@@ -125,8 +125,15 @@ object RuntimeOsController {
     }
 
     /** 通用占位 Activity 槽位路由：未来新增任意原生页面均在此分发，无需再修改宿主 Manifest。 */
-    fun createActivityDelegate(slot: String, activity: Activity): OsActivityDelegate? {
+    fun createActivityDelegate(slot: String, activity: Activity): OsActivityDelegate? =
+        createActivityDelegate(slot, activity, gatePolicy = null)
+
+    internal fun createActivityDelegate(slot: String, activity: Activity, gatePolicy: RuntimeGatePolicy?): OsActivityDelegate? {
         if (slot == "proxy:runtime_info") return RuntimeInfoActivityDelegate(activity)
+        if (slot == RuntimeTvTextInput.SLOT && gatePolicy != null) {
+            val k = kernelRef ?: return null
+            return RuntimeTvTextInput.createDelegate(activity, k, gatePolicy)
+        }
         return null
     }
 

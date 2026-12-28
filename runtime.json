@@ -1,15 +1,15 @@
 {
-  "runtimeVersion": "1.4.29",
-  "runtimeCode": 37,
+  "runtimeVersion": "1.4.30",
+  "runtimeCode": 38,
   "minHostApi": 5,
   "maxHostApi": 6,
-  "notes": "- 修复单个应用每日限时统计未保存、到点不拦截的问题\n- 修复全屏单应用限时拦截页提前跳出，以及听写记录、最近使用应用列表与学习页外观兼容设置未保存的问题\n- 提升远程控制断线重连稳定性，修复升级切换过程中偶发闪退",
-  "publishedAt": "2026-12-27T05:55:57.822Z",
+  "notes": "优化电视端填空与密码输入软键盘拉起兼容性，修复手机锁屏页连点 5 下进入家长页时闪回或被系统后台弹窗限制拦住的问题。",
+  "publishedAt": "2026-12-27T14:22:28.657Z",
   "apk": {
-    "name": "StudyOnTV-Runtime-v1.4.29.apk",
-    "url": "https://raw.githubusercontent.com/chadyi/StudyOnTV/5af17fdae909b5f92e29953b9ed692d616b8e185/StudyOnTV-Runtime-v1.4.29.apk",
-    "sha256": "ac036712ee94831c6b785d094cdf08eb79f66ec14f13c60e200f3effc8e3a79c",
-    "size": 2226989,
+    "name": "StudyOnTV-Runtime-v1.4.30.apk",
+    "url": "https://raw.githubusercontent.com/chadyi/StudyOnTV/fd2d36384e0ae56aee23eb818b93fd31e1ec9380/StudyOnTV-Runtime-v1.4.30.apk",
+    "sha256": "448b896150c3280c9394c0421e683ec6c281b8ed4f03996b95c11f2fe8f06128",
+    "size": 2255854,
     "pgyerUrl": "https://www.pgyer.com/studyontvruntime",
     "pgyerAppKey": "e15bb53f548ca68a5375c88b84933048"
   }

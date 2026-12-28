@@ -14,7 +14,6 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -33,6 +32,8 @@ class TvTextInputActivity : Activity() {
     private var recognizer: SpeechRecognizer? = null
     private var delivered = false
     private var cancelled = false
+    private var pendingAutoKeyboard = false
+    private var keyboardDiagLogged = false
     private val requestId get() = intent.getStringExtra("requestId") ?: ""
     /** 家长密码模式（#201）：单行掩码输入，不提供语音 / 多行答案 */
     private val passwordMode get() = intent.getBooleanExtra("passwordMode", false)
@@ -62,10 +63,24 @@ class TvTextInputActivity : Activity() {
             imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
             minLines = if (passwordMode) 1 else 2; maxLines = if (passwordMode) 1 else 5
             gravity = Gravity.TOP or Gravity.START
+            if (Build.VERSION.SDK_INT >= 21) showSoftInputOnFocus = true
             TvUi.field(this)
             setText(savedInstanceState?.getString("draft") ?: intent.getStringExtra("draft").orEmpty())
             setSelection(text.length)
             setOnClickListener { showKeyboard() }
+            setOnKeyListener { _, keyCode, event ->
+                if (GateOverlayInput.shouldSummonKeyboardOnKey(
+                        keyCode,
+                        event.action,
+                        GateOverlayInput.isSoftKeyboardActive(this@TvTextInputActivity, this)
+                    )
+                ) {
+                    showKeyboard()
+                    true
+                } else {
+                    false
+                }
+            }
             setOnEditorActionListener { _, action, _ -> if (action == EditorInfo.IME_ACTION_DONE) { finishWith(true); true } else false }
         }
         root.addView(edit, LinearLayout.LayoutParams(-1, -2).apply { topMargin = (8 * dp).toInt() })
@@ -81,20 +96,44 @@ class TvTextInputActivity : Activity() {
         root.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = (20 * dp).toInt() })
         setContentView(root)
         edit.requestFocus()
-        edit.post {
-            if (!passwordMode && intent.getBooleanExtra("voice", false) && savedInstanceState == null) voice()
-            else showKeyboard()
+        if (!passwordMode && intent.getBooleanExtra("voice", false) && savedInstanceState == null) {
+            edit.post { voice() }
+        } else {
+            pendingAutoKeyboard = true
+            if (hasWindowFocus()) {
+                pendingAutoKeyboard = false
+                showKeyboard(retryDelayed = true)
+            } else {
+                // 部分电视系统在 onCreate 阶段尚未获得窗口焦点，等 onWindowFocusChanged(true) 再拉起，并留 260ms 兜底。
+                edit.postDelayed({
+                    if (pendingAutoKeyboard && !isFinishing && !isDestroyed) {
+                        pendingAutoKeyboard = false
+                        showKeyboard(retryDelayed = true)
+                    }
+                }, 260L)
+            }
         }
     }
 
-    private fun showKeyboard() {
-        edit.requestFocus()
-        edit.post {
-            val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager ?: return@post
-            if (!imm.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT)) {
-                imm.showSoftInput(edit, InputMethodManager.SHOW_FORCED)
-            }
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && pendingAutoKeyboard) {
+            pendingAutoKeyboard = false
+            showKeyboard(retryDelayed = true)
         }
+    }
+
+    private fun showKeyboard(retryDelayed: Boolean = false) {
+        val shouldLog = !keyboardDiagLogged
+        if (shouldLog) keyboardDiagLogged = true
+        GateOverlayInput.requestSoftKeyboard(
+            context = this,
+            edit = edit,
+            isStillActive = { !isFinishing && !isDestroyed && capture == null && recognizer == null },
+            retryDelayed = retryDelayed,
+            logDiag = shouldLog,
+            source = "activity"
+        )
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -110,6 +149,7 @@ class TvTextInputActivity : Activity() {
      */
     private fun voice() {
         if (passwordMode) return
+        pendingAutoKeyboard = false
         capture?.let { session ->
             if (session.active) { session.stop(); voiceButton.text = "正在识别…"; return }
         }

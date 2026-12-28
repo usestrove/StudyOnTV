@@ -1,5 +1,6 @@
 package com.studyontv.runtime
 
+import android.os.SystemClock
 import com.studyontv.host.CountdownInput
 import com.studyontv.host.FullscreenAction
 import com.studyontv.host.GatePolicy
@@ -40,6 +41,33 @@ internal class RuntimeGatePolicy(
     @Volatile private var lastIssuedLaunchAt: Long = -1L
     @Volatile private var lastCountedFullscreenAt: Long = -1L
     @Volatile private var fallbackUntilElapsed: Long = 0L
+    @Volatile private var parentLaunchGraceUntil: Long = 0L
+    @Volatile private var textInputGraceUntil: Long = 0L
+    @Volatile private var overlayAdminActive: Boolean = false
+    private val jvmStartNano: Long = System.nanoTime()
+
+    internal fun nowElapsedMs(): Long {
+        val elapsed = try { SystemClock.elapsedRealtime() } catch (_: Throwable) { 0L }
+        return if (elapsed > 0L) elapsed else ((System.nanoTime() - jvmStartNano) / 1_000_000L) + 1_000L
+    }
+
+    internal fun beginParentLaunchGrace(nowMs: Long = nowElapsedMs(), graceMs: Long = 3_000L) {
+        parentLaunchGraceUntil = nowMs + graceMs.coerceAtLeast(0L)
+    }
+
+    internal fun beginTextInputGrace(nowMs: Long = nowElapsedMs(), graceMs: Long = 2_000L) {
+        textInputGraceUntil = nowMs + graceMs.coerceAtLeast(0L)
+    }
+
+    internal fun setOverlayAdminActive(active: Boolean) {
+        overlayAdminActive = active
+        parentLaunchGraceUntil = 0L
+    }
+
+    internal fun isParentLaunchGraceActive(nowMs: Long = nowElapsedMs()): Boolean = parentLaunchGraceUntil > nowMs
+    internal fun isTextInputGraceActive(nowMs: Long = nowElapsedMs()): Boolean = textInputGraceUntil > nowMs
+    internal fun isOverlayAdminActive(): Boolean = overlayAdminActive
+    internal fun lastTickHasGateOverlay(): Boolean = lastTickHasGate
 
     internal fun resetState() {
         lastTickIsTv = null
@@ -51,6 +79,9 @@ internal class RuntimeGatePolicy(
         lastIssuedLaunchAt = -1L
         lastCountedFullscreenAt = -1L
         fallbackUntilElapsed = 0L
+        parentLaunchGraceUntil = 0L
+        textInputGraceUntil = 0L
+        overlayAdminActive = false
     }
 
     private fun isTvDevice(): Boolean = bridgeProvider()?.isTv() ?: lastTickIsTv ?: true
@@ -78,7 +109,7 @@ internal class RuntimeGatePolicy(
         fullscreenConfirmed: Boolean,
         cooldownMs: Long
     ): FullscreenAction {
-        if (!preferFullscreen || !shouldShow) {
+        if (!preferFullscreen || !shouldShow || overlayAdminActive) {
             lastIssuedLaunchAt = -1L
             unconfirmedFullscreenStreak = 0
             return FullscreenAction.USE_OVERLAY
@@ -194,6 +225,27 @@ internal class RuntimeGatePolicy(
     override fun evaluateTick(input: GateTickInput): GateTickDecision {
         lastTickIsTv = input.isTv
         lastTickHasGate = input.hasGate
+        val nowMs = nowElapsedMs()
+        if (input.ownForeground) {
+            parentLaunchGraceUntil = 0L
+            overlayAdminActive = false
+        } else if (!input.hasGate && overlayAdminActive) {
+            overlayAdminActive = false
+        } else if (overlayAdminActive && input.free) {
+            overlayAdminActive = false
+        }
+        if (!input.ownForeground && (isParentLaunchGraceActive(nowMs) || isTextInputGraceActive(nowMs))) {
+            return GateTickDecision(
+                active = false,
+                effectiveFree = false,
+                mobileHome = false,
+                protecting = false,
+                gateReason = "",
+                gateExpectedNow = false,
+                wasUsing = false,
+                shouldHideGate = false
+            )
+        }
         val bridge = bridgeProvider()
         RuntimeRecentApps.onTick(bridge, input)
         RuntimeAppDailyLimits.onTick(bridge, input)
@@ -236,9 +288,13 @@ internal class RuntimeGatePolicy(
                 (gateReason.isNotEmpty() || input.pendingFeedback || input.practiceMode))
         val feedbackVisible = !input.free && input.hasGate && input.pendingFeedback
         val wasUsing = active && !input.free && !input.appRestricted && !dictationGate && input.reason.isEmpty() && !feedbackVisible
-        val shouldHideGate = !input.awake || !input.monitoring || mobileHome ||
-            (!input.settingsBlocked && !input.appRestricted && !dictationGate &&
-                (input.ownForeground || effectiveWhitelisted || (input.reason.isEmpty() && !feedbackVisible) || exemptNonSettings))
+        val shouldHideGate = if (overlayAdminActive && input.hasGate && input.awake && !input.free) {
+            false
+        } else {
+            !input.awake || !input.monitoring || mobileHome ||
+                (!input.settingsBlocked && !input.appRestricted && !dictationGate &&
+                    (input.ownForeground || effectiveWhitelisted || (input.reason.isEmpty() && !feedbackVisible) || exemptNonSettings))
+        }
         if (RuntimeRemoteRelay.hasActiveParents()) {
             val sig = "${input.awake}:$effectiveFree:${input.hasGate}:$gateReason:${pkg.orEmpty()}"
             if (sig != lastRemoteStateSig) {

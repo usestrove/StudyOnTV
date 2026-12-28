@@ -62,6 +62,7 @@ class DeviceBridge(private val activity: Activity, private val connectionAllowed
 
     @JavascriptInterface
     fun openParent() {
+        GateService.onOpeningParent()
         activity.runOnUiThread {
             activity.startActivity(Intent(activity, ParentActivity::class.java))
         }

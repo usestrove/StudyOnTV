@@ -282,6 +282,7 @@ class WatchAccessibilityService : AccessibilityService() {
                 .any { it.resolveInfo.serviceInfo.packageName == context.packageName }
         } catch (_: Exception) { false }
         fun hasGate(): Boolean = instance?.gate?.isShowing == true
+        fun hasOverlayAdmin(): Boolean = instance?.gate?.isShowingAdmin == true
         fun presentedGate(now: Long = android.os.SystemClock.elapsedRealtime()): Boolean = instance?.gate?.presenting(now) == true
         fun lastGateError(): String = instance?.gate?.let { g ->
             g.lastError.ifEmpty { "accessibility gate attached but not visible kind=${g.lastErrorKind}" }
