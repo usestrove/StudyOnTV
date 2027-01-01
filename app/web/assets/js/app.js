@@ -164,6 +164,7 @@
     if (rt.stateLoads || !app.pollAllowed()) return;
     var version = state.config.version, quizGeneration = state.learning.quizGeneration || 0;
     var wasFree = !!state.learning.free, wasPure = app.isPureStudyMode(), prevOvKey = app.overrideKey(state.learning);
+    var prevExemptKey = (state.exemptApps || []).map(function (item) { return (item.packageName || '') + ':' + (item.label || ''); }).join('|');
     app.loadState(function (error) {
       if (error) return;
       if (state.choosingChild) {
@@ -186,6 +187,14 @@
       if (state.restrictedGate) {
         if (state.restrictedApp) return;
         state.restrictedGate = false;
+        var ovMode = state.learning && state.learning.override ? state.learning.override.mode : '';
+        if (ovMode === 'unlock' || ovMode === 'indefinite') {
+          if (window.history && typeof window.history.replaceState === 'function') {
+            try { window.history.replaceState(null, '', '#/quiz'); } catch (e) {}
+          }
+          app.nativeCall('resumePrevious');
+          return;
+        }
         if (app.isHubAvailable()) app.renderHub(); else app.start();
         return;
       }
@@ -223,6 +232,10 @@
         else if (!state.learning.reason) app.start(null, true);
         else app.lock(state.learning.reason);
         return;
+      }
+      if (state.screen === 'lock' && app.renderExemptApps) {
+        var nextExemptKey = (state.exemptApps || []).map(function (item) { return (item.packageName || '') + ':' + (item.label || ''); }).join('|');
+        if (nextExemptKey !== prevExemptKey) app.renderExemptApps();
       }
       if (state.screen === 'quiz' && !app.isHubAvailable() && state.learning.reason && ['quota', 'rounds', 'schedule', 'rest', 'feedback'].indexOf(state.learning.reason) >= 0 && state.config.playMode !== 'practice') app.lock(state.learning.reason);
       else if (version !== state.config.version && state.screen === 'quiz' && !app.isHubAvailable()) app.start();
@@ -274,7 +287,7 @@
     if (!state.round || !state.round.question) { window._pendingInput = result; return; }
     state.draft = { nonce: state.round.nonce, text: result.text || '', drawing: result.drawing || '' };
     window._pendingInput = null;
-    app.renderQuestion();
+    app.renderQuestion({ skipAutoRead: true });
     // 遥控器输入完成后直接把焦点放到“提交答案”
     if (app.isTv() && state.draft.text) {
       var list = app.focusables();
@@ -325,16 +338,24 @@
       if (app.isPureStudyMode() || state.learning.canExit === true) app.nativeCall('exitToLauncher');
       else if (app.nativeCall('navigationBlocked') !== true) window.SOTV_NAVIGATION_BLOCKED();
     },
+    replay: function () {
+      if (state.screen !== 'quiz') return;
+      if (app.readCardAloud && app.readCardAloud()) return;
+      if (app.readQuizAloud) app.readQuizAloud();
+    },
+    stopSpeech: function () { app.nativeCall('stopReading'); },
     state: state
   };
   window.SOTV_PAUSE = function () {
     rt.pagePaused = true;
     rt.pollGeneration++;
+    app.nativeCall('stopReading');
     if (rt.parentFallbackTimer) { window.clearTimeout(rt.parentFallbackTimer); rt.parentFallbackTimer = null; }
   };
   window.SOTV_RESUME = function () {
     rt.pagePaused = false;
     if (app.pollRuntimeTextInput) app.pollRuntimeTextInput();
+    if (app.pollRuntimePhotoInput) app.pollRuntimePhotoInput();
     if (document.readyState === 'complete' && !state.busy && state.screen !== 'pair') resumeSync();
   };
   document.addEventListener('visibilitychange', function () { if (document.hidden) rt.pollGeneration++; });

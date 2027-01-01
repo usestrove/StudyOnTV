@@ -263,6 +263,7 @@ open class MainActivity : Activity() {
         if (osShell.isActive) { osShell.onPause(); super.onPause(); return }
         super.onPause()
         InlineVoiceInput.cancel()
+        SpeechReader.stop()
         Updater.removeApkReadyListener(onApkReady)
         // 切进本机家长面板等非输入页时先释放静音，避免 GateService 抢在 onStop 前触发 mute-without-gate 告警
         if (!InputSupport.active && !AnswerInput.active && !cameraChooserActive) MediaPause.release(this)
@@ -362,9 +363,24 @@ open class MainActivity : Activity() {
                 val uri = ApkProvider.cameraUriFor(this, photoFile)
                 val cam = Intent(AndroidMediaStore.ACTION_IMAGE_CAPTURE).apply {
                     putExtra(AndroidMediaStore.EXTRA_OUTPUT, uri)
+                    clipData = android.content.ClipData.newRawUri("photo", uri)
                     addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                if (cam.resolveActivity(packageManager) != null) {
+                @Suppress("DEPRECATION")
+                val resolvedCameras = packageManager.queryIntentActivities(cam, 0)
+                if (resolvedCameras.isNotEmpty() || cam.resolveActivity(packageManager) != null) {
+                    for (info in resolvedCameras) {
+                        val pkg = info.activityInfo?.packageName.orEmpty()
+                        if (pkg.isNotEmpty()) {
+                            runCatching {
+                                grantUriPermission(
+                                    pkg,
+                                    uri,
+                                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                )
+                            }
+                        }
+                    }
                     pendingCameraUri = uri
                     cam
                 } else null

@@ -170,6 +170,16 @@ export default function RulesPage({
           onChange={(enabled, val) => {
             change('weekendDailyEnabled', enabled);
             if (val !== undefined) change('weekendDailyMinutes', val);
+            if (enabled && !deviceData?.localOnly) {
+              const curYear = new Date().getFullYear();
+              void api('/api/holidays')
+                .then(info => {
+                  if (Number(info?.year) < curYear || !(Number(info?.count) > 0)) {
+                    return api('/api/holidays/sync?year=' + curYear, 'POST', {}, 20000);
+                  }
+                })
+                .catch(() => {});
+            }
           }}
         />
       )}
@@ -201,6 +211,7 @@ export default function RulesPage({
               id="setting-adv-guard"
               form={form}
               c={c}
+              change={change}
               deviceData={deviceData}
               appUsageToday={state?.appUsageToday}
               indefiniteOverride={state?.learning?.override?.mode === 'indefinite'}

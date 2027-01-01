@@ -60,6 +60,10 @@ class RuntimeEntryImpl : RuntimeModule {
             if (enteringStandby) sleepEpoch.incrementAndGet()
             RuntimeAppDailyLimits.onScreenChanged(!enteringStandby)
             RuntimeRemoteRelay.notifyStateChanged("screen")
+        },
+        mediaPlaybackActiveProvider = {
+            RuntimeOsController.mediaPlaybackProbeForTest?.invoke()
+                ?: if (kernelAttached) RuntimeOsController.isMediaPlaybackActive() else true
         }
     )
     override val accessControl: AccessControlPolicy = accessControlPolicy
@@ -94,9 +98,12 @@ class RuntimeEntryImpl : RuntimeModule {
         if (kernelAttached) RuntimeOsController.resetWhitelistProbe()
         RuntimeRecentApps.resetInMemoryState()
         RuntimeAppDailyLimits.resetInMemoryState()
+        RuntimeExemptApps.resetInMemoryState()
         RuntimeTvTextInput.resetInMemoryState()
+        RuntimePhotoInput.resetInMemoryState()
         RuntimeRemoteRelay.start(bridge)
         RuntimeDictation.startRuntime(bridge)
+        RuntimeHolidaySync.start(bridge)
         bridge.log("info", "Runtime", "runtime policy started: ${describe(bridge.env)}")
     }
 
@@ -107,9 +114,14 @@ class RuntimeEntryImpl : RuntimeModule {
         if (kernelAttached) RuntimeOsController.resetWhitelistProbe()
         RuntimeRecentApps.resetInMemoryState()
         RuntimeAppDailyLimits.resetInMemoryState()
+        RuntimeExemptApps.resetInMemoryState()
         RuntimeTvTextInput.resetInMemoryState()
+        RuntimePhotoInput.resetInMemoryState()
+        RuntimeHolidaySync.stop()
         RuntimeDictation.stopRuntime()
         RuntimeRemoteRelay.stop()
+        RuntimeSpeechEngine.stopRuntime()
+        RuntimeMediaPause.stopRuntime()
         bridge = null
     }
 
@@ -124,7 +136,11 @@ class RuntimeEntryImpl : RuntimeModule {
             "day_changed" -> {
                 val dayStart = try { JSONObject(payloadJson).optLong("dayStart", 0L) } catch (_: Exception) { 0L }
                 RuntimeAppDailyLimits.onDayChanged(bridge, dayStart)
+                RuntimeHolidaySync.onDayChanged(bridge, dayStart)
                 RuntimeRemoteRelay.notifyStateChanged("day")
+            }
+            "config_saved" -> {
+                RuntimeHolidaySync.onConfigSaved(bridge, payloadJson)
             }
         }
     }
@@ -158,7 +174,8 @@ class RuntimeEntryImpl : RuntimeModule {
                             "storage", "net", "websocket", "localApi", "control",
                             "bridge", "events", "typeMix", "weekendQuota",
                             "lanAuth", "lanRouteIntercept", "remoteRelay", "dictation", "appDailyLimits",
-                            "adbTools", "osKernel", "componentDelegates", "proxyActivity", "bootloaderControl"
+                            "adbTools", "osKernel", "componentDelegates", "proxyActivity", "bootloaderControl",
+                            "speechEngine", "mediaPause", "remoteKeyMap", "photoInput"
                         )
                     )
                 )
@@ -211,6 +228,26 @@ class RuntimeEntryImpl : RuntimeModule {
         if (action == "takeTextInputResult") {
             return RuntimeTvTextInput.takeResult(payloadJson)
         }
+        if (action == "openPhotoInput") {
+            val kernel = (if (kernelAttached) RuntimeOsController.currentKernel() else null)
+                ?: return JSONObject().put("ok", false).put("handled", false).toString()
+            return RuntimePhotoInput.open(kernel, gatePolicy, payloadJson)
+        }
+        if (action == "takePhotoInputResult") {
+            return RuntimePhotoInput.takeResult(payloadJson)
+        }
+        if (action == "notifyParentUnlock") {
+            accessControlPolicy.invalidateOverrideCache(2_500L)
+            RuntimeAppDailyLimits.clearLastBlocked()
+            bridge?.refreshGateNow()
+            return JSONObject().put("ok", true).toString()
+        }
+        if (action == "launchExemptApp") {
+            val kernel = if (kernelAttached) RuntimeOsController.currentKernel() else null
+            return RuntimeExemptApps.launch(bridge, kernel, gatePolicy, accessControlPolicy, payloadJson)
+        }
+        RuntimeMediaPause.handleBridge(action, payloadJson)?.let { return it }
+        RuntimeSpeechEngine.handleBridge(action, payloadJson)?.let { return it }
         return null
     }
 

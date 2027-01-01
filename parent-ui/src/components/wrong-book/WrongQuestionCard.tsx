@@ -1,6 +1,7 @@
 import { t } from '@/i18n';
 import { ChevronDown } from 'lucide-react';
 import { MathText, labels } from '@/components/bank/shared';
+import { stripChoiceOptionLetters } from '@/lib/wrong-export';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -43,9 +44,11 @@ type Props = {
   checked: boolean;
   inQueue: boolean;
   busy: boolean;
+  editing?: boolean;
   onToggle: (id: string) => void;
   onAddExtra: (id: string) => void;
   onMarkMastered: (id: string) => void;
+  onEdit: (item: WrongQuestionItem) => void;
 };
 
 export default function WrongQuestionCard({
@@ -53,15 +56,19 @@ export default function WrongQuestionCard({
   checked,
   inQueue,
   busy,
+  editing = false,
   onToggle,
   onAddExtra,
   onMarkMastered,
+  onEdit,
 }: Props) {
+  const bankLabel = (item.bank || '').trim() || '默认题库';
+  const lastWrongDisplay = stripChoiceOptionLetters(item.lastWrongAnswer, item.type);
+  const answerDisplay = stripChoiceOptionLetters(item.answer, item.type);
   const metaText = [
     labels[item.type] || item.type || t('bank.t311'),
     item.subject,
     item.level,
-    item.bank && item.bank !== '默认题库' ? item.bank : '',
   ]
     .filter(Boolean)
     .join(' · ');
@@ -81,7 +88,10 @@ export default function WrongQuestionCard({
             aria-label={t('wrong.t001', { p1: item.id })}
           />
           <div className="min-w-0 flex-1 space-y-2.5">
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge variant="secondary" className="max-w-44 truncate text-[11px] font-normal">
+                {bankLabel}
+              </Badge>
               <span className="text-xs text-muted-foreground">{metaText}</span>
               {(item.lastCorrect === true || item.lastCorrect === 1) && (
                 <Badge variant="secondary" className="bg-status-success/10 text-status-success text-[11px] font-normal">
@@ -106,6 +116,15 @@ export default function WrongQuestionCard({
                 >
                   <ChevronDown className="size-3.5 transition-transform group-data-[state=open]:rotate-180" />{t('wrong.t006')}</CollapsibleTrigger>
                 <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy || editing}
+                    onClick={() => onEdit(item)}
+                  >
+                    {t('bank.t178')}
+                  </Button>
                   <Button
                     type="button"
                     size="sm"
@@ -145,11 +164,11 @@ export default function WrongQuestionCard({
                     </div>
                   </div>
                 )}
-                {item.lastWrongAnswer && (
+                {lastWrongDisplay && (
                   <div className="space-y-1">
                     <div className="font-medium text-destructive">{t('wrong.t047')}</div>
                     <MathText
-                      text={item.lastWrongAnswer}
+                      text={lastWrongDisplay}
                       className="leading-relaxed text-foreground break-words"
                     />
                   </div>
@@ -157,7 +176,7 @@ export default function WrongQuestionCard({
                 <div className="space-y-1">
                   <div className="font-medium text-status-success">{t('common.t015')}</div>
                   <MathText
-                    text={item.answer || t('wrong.t009')}
+                    text={answerDisplay || t('wrong.t009')}
                     className="leading-relaxed text-foreground break-words"
                   />
                 </div>

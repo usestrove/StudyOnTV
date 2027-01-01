@@ -131,10 +131,83 @@ internal class RuntimeHostBridge(private val appCtx: Context) : HostBridge {
             }
             "remote_key" -> TvRemoteService.sendKey(appCtx, DeviceRuntime.store, payload.optInt("keyCode", -1)).toString()
             "capture_screen" -> TvRemoteService.captureScreenshot(appCtx, DeviceRuntime.store).toString()
+            "speech_secrets_read" -> readSpeechSecretsJson().toString()
+            "speech_store_save" -> saveSpeechStoreFromRuntime(payload).toString()
+            "speech_emit_notice" -> {
+                SpeechReader.deliverRuntimeNotice(payloadJson)
+                JSONObject().put("ok", true).toString()
+            }
+            "quota_state_read" -> readQuotaStateJson().toString()
+            "quota_state_write" -> writeQuotaStateFromRuntime(payload).toString()
             else -> JSONObject().put("ok", false).put("error", "unsupported_action").toString()
         }
     } catch (e: Exception) {
         JSONObject().put("ok", false).put("error", (e.message ?: e.javaClass.simpleName).take(120)).toString()
+    }
+
+    private fun readQuotaStateJson(): JSONObject {
+        val store = DeviceRuntime.store
+        val out = JSONObject().put("ok", true).put("activeChild", store.activeChild())
+        for (k in QUOTA_BRIDGE_KEYS) out.put(k, store.get(k))
+        return out
+    }
+
+    private fun writeQuotaStateFromRuntime(payload: JSONObject): JSONObject {
+        val updates = payload.optJSONObject("values") ?: return JSONObject().put("ok", false).put("error", "missing_values")
+        val store = DeviceRuntime.store
+        val db = store.writableDatabase
+        var count = 0
+        db.beginTransaction()
+        try {
+            val keys = updates.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (k !in QUOTA_BRIDGE_KEYS) continue
+                store.set(k, updates.optString(k))
+                count++
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        if (count > 0) {
+            DeviceRuntime.learning.publishNavigation()
+            GateService.refreshNow()
+        }
+        return JSONObject().put("ok", true).put("updated", count)
+    }
+
+    private fun readSpeechSecretsJson(): JSONObject {
+        val localOnly = LocalOnlyGuard.enabled
+        val speechObj = try { JSONObject(DeviceRuntime.store.get("speech_settings", "{}")) } catch (_: Throwable) { JSONObject() }
+        val gradingObj = try { JSONObject(DeviceRuntime.store.get("grading_settings", "{}")) } catch (_: Throwable) { JSONObject() }
+        if (localOnly) {
+            speechObj.remove("azureKey"); speechObj.remove("aliyunSecret"); speechObj.remove("deepseekKey")
+            gradingObj.remove("apiKey")
+        }
+        val childCfg = try { DeviceRuntime.store.config().toString() } catch (_: Throwable) { "{}" }
+        return JSONObject()
+            .put("ok", true)
+            .put("localOnly", localOnly)
+            .put("speechRaw", speechObj.toString())
+            .put("gradingRaw", gradingObj.toString())
+            .put("childConfigRaw", childCfg)
+    }
+
+    private fun saveSpeechStoreFromRuntime(payload: JSONObject): JSONObject {
+        val speechRaw = payload.optString("speechRaw")
+        if (speechRaw.isNotEmpty()) {
+            DeviceRuntime.store.set("speech_settings", JSONObject(speechRaw).toString())
+        }
+        val childPatch = payload.optJSONObject("childPatch")
+        if (childPatch != null && childPatch.length() > 0) {
+            DeviceRuntime.store.saveConfig(childPatch)
+        }
+        val gradingRaw = payload.optString("gradingRaw")
+        if (gradingRaw.isNotEmpty()) {
+            DeviceRuntime.store.set("grading_settings", JSONObject(gradingRaw).toString())
+        }
+        return JSONObject().put("ok", true)
     }
 
     override fun speak(text: String, language: String) {
@@ -147,6 +220,13 @@ internal class RuntimeHostBridge(private val appCtx: Context) : HostBridge {
 
     override fun notifyDevice(title: String, body: String) {
         if (body.isNotBlank()) GateService.showReminder(appCtx, "${title.take(30)}：${body.take(120)}".trimStart('：'), 6)
+    }
+
+    companion object {
+        private val QUOTA_BRIDGE_KEYS = setOf(
+            "used_ms", "credit_ms", "cap_adjust_ms", "free_quota_ms", "boot_quota_ms",
+            "rest_watched_ms", "rest_deadline", "usage_day_rounds", "usage_day_correct", "extra_pool"
+        )
     }
 }
 
