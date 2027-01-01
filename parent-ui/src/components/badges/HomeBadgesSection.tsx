@@ -1,18 +1,27 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
+import { api } from '@/api';
 import {
   BADGES_CHANGED_EVENT,
   evaluateStudyBadges,
+  fetchDeviceCommunityState,
+  grantCommunityBadge,
   hasCommunityBadge,
   isCommunityPromptSnoozed,
+  saveDeviceCommunityState,
   shouldAutoPromptCommunityJoin,
+  snoozeCommunityPrompt,
   type BadgeId,
 } from '@/lib/study-badges';
 import StudyBadgesCard from './StudyBadgesCard';
 import CommunityJoinDialog from './CommunityJoinDialog';
 import BadgeWallDialog from './BadgeWallDialog';
 
-/** 首页学习徽章区块：挂载紧凑奖牌卡、勋章墙/战绩海报，并托管首次无徽章自动弹窗逻辑。 */
+const YearSummaryDialog = lazy(() => import('@/components/records/YearSummaryDialog'));
+
+/** 首页学习徽章区块：挂载紧凑奖牌卡、勋章墙/战绩海报/年度总结，并托管首次无徽章自动弹窗逻辑。 */
 export default function HomeBadgesSection({
+  sessionId,
+  activeChild,
   study,
   historyDays,
   todayAccuracy,
@@ -21,6 +30,8 @@ export default function HomeBadgesSection({
   localOnly,
   className = '',
 }: {
+  sessionId: number;
+  activeChild?: string;
   study: any;
   historyDays: any[];
   todayAccuracy: number | null;
@@ -30,11 +41,16 @@ export default function HomeBadgesSection({
   className?: string;
 }) {
   const [joinBadgeOpen, setJoinBadgeOpen] = useState(false);
+  const [yearSummaryOpen, setYearSummaryOpen] = useState(false);
   const [badgeWall, setBadgeWall] = useState<{ open: boolean; mode: 'wall' | 'poster'; badgeId?: BadgeId }>({
     open: false,
     mode: 'wall',
   });
   const [communityClaimed, setCommunityClaimed] = useState(() => hasCommunityBadge());
+  const [deviceCommunitySync, setDeviceCommunitySync] = useState<{ ready: boolean; suppressed: boolean }>({
+    ready: false,
+    suppressed: true,
+  });
 
   useEffect(() => {
     const sync = () => setCommunityClaimed(hasCommunityBadge());
@@ -47,8 +63,45 @@ export default function HomeBadgesSection({
   }, []);
 
   useEffect(() => {
-    // 必须等 /api/device 明确返回后再判断是否弹出，避免 EU 仅本地隐私版在慢网竞态下误触发外联二维码
-    if (!deviceReady) return;
+    if (!deviceReady || localOnly) {
+      setDeviceCommunitySync({ ready: false, suppressed: true });
+      return;
+    }
+    let cancelled = false;
+    setDeviceCommunitySync({ ready: false, suppressed: true });
+    fetchDeviceCommunityState(api).then(remote => {
+      if (cancelled) return;
+      if (remote.joined) {
+        grantCommunityBadge();
+        setCommunityClaimed(true);
+        setDeviceCommunitySync({ ready: true, suppressed: true });
+        return;
+      }
+      if (remote.dismissed) {
+        snoozeCommunityPrompt();
+        setDeviceCommunitySync({ ready: true, suppressed: true });
+        return;
+      }
+      if (remote.transientError) {
+        setDeviceCommunitySync({ ready: true, suppressed: true });
+        return;
+      }
+      const localJoined = hasCommunityBadge();
+      const localSnoozed = isCommunityPromptSnoozed();
+      if (remote.supported) {
+        if (localJoined) void saveDeviceCommunityState(api, { joined: true });
+        else if (localSnoozed) void saveDeviceCommunityState(api, { dismissed: true });
+      }
+      setDeviceCommunitySync({ ready: true, suppressed: localJoined || localSnoozed });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [deviceReady, localOnly, sessionId]);
+
+  useEffect(() => {
+    // 必须等 /api/device 与设备端交流群状态都就绪后再判断是否弹出，避免远程随机端口或慢网竞态下重复弹窗
+    if (!deviceReady || !deviceCommunitySync.ready || deviceCommunitySync.suppressed) return;
     const shouldPop = shouldAutoPromptCommunityJoin({
       hasBadge: communityClaimed,
       localOnly: !!localOnly,
@@ -61,7 +114,7 @@ export default function HomeBadgesSection({
       setJoinBadgeOpen(true);
     }, 450);
     return () => window.clearTimeout(timer);
-  }, [deviceReady, communityClaimed, localOnly]);
+  }, [deviceReady, deviceCommunitySync, communityClaimed, localOnly]);
 
   const weekAnswered = historyDays.reduce((sum, day) => sum + Math.max(0, Number(day?.answered) || 0), 0);
   const weekAccuracy =
@@ -97,6 +150,7 @@ export default function HomeBadgesSection({
         localOnly={localOnly}
         onOpenWall={badgeId => setBadgeWall({ open: true, mode: 'wall', badgeId })}
         onOpenPoster={() => setBadgeWall({ open: true, mode: 'poster' })}
+        onOpenYearSummary={() => setYearSummaryOpen(true)}
         onOpenJoin={() => setJoinBadgeOpen(true)}
       />
       <CommunityJoinDialog
@@ -118,6 +172,17 @@ export default function HomeBadgesSection({
         localOnly={localOnly}
         onRequestJoin={() => setJoinBadgeOpen(true)}
       />
+      {yearSummaryOpen && (
+        <Suspense fallback={null}>
+          <YearSummaryDialog
+            open={yearSummaryOpen}
+            onOpenChange={setYearSummaryOpen}
+            sessionId={sessionId}
+            activeChild={activeChild}
+            childName={activeChildName}
+          />
+        </Suspense>
+      )}
     </>
   );
 }

@@ -80,6 +80,20 @@
   --poster-ink: #F8FAFC;
   --poster-muted: #94A3B8;
   --poster-border: rgba(255, 255, 255, 0.12);
+  /* 年度长图：灰米纸面 + 柔白档案页 + 四色温润强调线；只定义在 :root，深浅主题导出同一张图 */
+  --yp-bg: #ECE8E0;
+  --yp-sheet: #FAF8F3;
+  --yp-wash: #F5F0E4;
+  --yp-ink: #22201C;
+  --yp-muted: #8A8478;
+  --yp-line: rgba(60, 50, 30, 0.12);
+  --yp-track: #EEEAE1;
+  --yp-highlight: rgba(245, 200, 70, 0.42);
+  --yp-amber: #E8B33C;
+  --yp-amber-ink: #966814;
+  --yp-moss: #8FAF97;
+  --yp-terra: #D9785A;
+  --yp-slate: #7D8A9C;
 
   --sidebar: #EBF0F9;
   --sidebar-foreground: #161922;
