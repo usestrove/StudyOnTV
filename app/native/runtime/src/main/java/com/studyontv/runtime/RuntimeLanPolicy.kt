@@ -8,6 +8,7 @@ import com.studyontv.host.LanAccessDecision
 import com.studyontv.host.LanServerPolicy
 import com.studyontv.host.RuntimeApiRequest
 import com.studyontv.host.RuntimeApiResponse
+import org.json.JSONObject
 import java.net.URI
 import java.util.Locale
 
@@ -19,11 +20,39 @@ internal class RuntimeLanPolicy(
     private val bridgeProvider: () -> HostBridge? = { null },
     private val accessControl: com.studyontv.host.AccessControlPolicy? = null
 ) : LanServerPolicy {
+    @Volatile private var suppressRecentlyVerifiedUntilMs: Long = 0L
+
+    /** 锁定页临时解锁或远程恢复管控时压制本机 2 分钟验密宽限，防止临时放开娱乐期间顺带放行系统设置与卸载。 */
+    internal fun suppressRecentlyVerifiedWindow(durationMs: Long = BASE_RECENTLY_VERIFIED_WINDOW_MS + 5_000L) {
+        val now = RuntimeAppDailyLimits.elapsedMsProvider()
+        suppressRecentlyVerifiedUntilMs = if (durationMs > 0L) now + durationMs else 0L
+    }
+
+    internal fun clearRecentlyVerifiedWindowSuppression() {
+        suppressRecentlyVerifiedUntilMs = 0L
+    }
+
     override fun interceptApi(request: RuntimeApiRequest): RuntimeApiResponse? {
-        if (request.method == "POST" && (request.path == "/api/remote" || request.path == "/api/children/switch")) {
+        if (request.method == "POST" && request.path == "/api/remote") {
+            val ac = accessControl as? RuntimeAccessControlPolicy
+            ac?.invalidateOverrideCache(2_500L)
+            val action = try { JSONObject(request.body.ifEmpty { "{}" }).optString("action") } catch (_: Throwable) { "" }
+            if (action == "cancel" || action == "lock") {
+                ac?.suppressRecentlyVerified(BASE_RECENTLY_VERIFIED_WINDOW_MS + 5_000L)
+                suppressRecentlyVerifiedWindow(BASE_RECENTLY_VERIFIED_WINDOW_MS + 5_000L)
+            } else if (action == "unlock") {
+                // 临时放开仅放行娱乐观看时长，必须压制本机 2 分钟验密宽限，防止从本机家长页点临时放开后顺带放行系统设置与卸载
+                ac?.clearRecentlyVerifiedSuppression()
+                suppressRecentlyVerifiedWindow(BASE_RECENTLY_VERIFIED_WINDOW_MS + 5_000L)
+            } else if (action == "indefinite") {
+                ac?.clearRecentlyVerifiedSuppression()
+            }
+        } else if (request.method == "POST" && (request.path == "/api/children/switch" || request.path == "/api/children/delete")) {
             (accessControl as? RuntimeAccessControlPolicy)?.invalidateOverrideCache(2_500L)
+            RuntimeAppDailyLimits.resetInMemoryState()
         }
         return RuntimeSpeechEngine.interceptApi(request, bridgeProvider())
+            ?: RuntimeAiGenerate.intercept(request, bridgeProvider())
             ?: RuntimeRecentApps.interceptApps(request, bridgeProvider(), accessControl)
             ?: RuntimeAnalytics.intercept(request, bridgeProvider())
             ?: RuntimeQuestionFilter.intercept(request, bridgeProvider())
@@ -40,7 +69,11 @@ internal class RuntimeLanPolicy(
     override fun sessionTtlMs(remember: Boolean): Long =
         if (remember) 30L * 24 * 60 * 60 * 1000L else 12L * 60 * 60 * 1000L
 
-    override fun recentlyVerifiedWindowMs(): Long = 120_000L
+    override fun recentlyVerifiedWindowMs(): Long {
+        val now = RuntimeAppDailyLimits.elapsedMsProvider()
+        if (suppressRecentlyVerifiedUntilMs > 0L && now < suppressRecentlyVerifiedUntilMs) return 0L
+        return BASE_RECENTLY_VERIFIED_WINDOW_MS
+    }
 
     override fun maxRememberedSessions(): Int = 8
 
@@ -58,7 +91,9 @@ internal class RuntimeLanPolicy(
             return null
         }
         val host = uri.host?.lowercase(Locale.US)?.removeSurrounding("[", "]") ?: return null
-        if (host == "localhost" || host == "127.0.0.1" || host == "::1" || host.endsWith(".local") || host.endsWith(".lan")) {
+        if (host == "localhost" || host == "127.0.0.1" || host == "::1" ||
+            host.endsWith(".local") || host.endsWith(".lan") || host.endsWith(".ts.net")
+        ) {
             return trimmed
         }
         return if (isPrivateIpv4Literal(host)) trimmed else null
@@ -87,19 +122,18 @@ internal class RuntimeLanPolicy(
         if (!request.isDevice && !request.isParent && !request.hasIntegration) {
             return LanAccessDecision(401, "unauthorized")
         }
-        if (request.hasIntegration && !request.isDevice && !request.isParent) {
+        if (request.isParent) return null
+        val devicePermitted = request.isDevice && isDeviceRouteAllowed(request.method, request.path)
+        if (devicePermitted) return null
+        if (request.hasIntegration) {
             val scope = integrationRequiredScope(request.method, request.path)
                 ?: return LanAccessDecision(403, "forbidden", "这个接口需要家长登录")
             if ((scope == "read" && !request.integrationRead) || (scope == "control" && !request.integrationControl)) {
                 return LanAccessDecision(403, "forbidden", "集成令牌没有这个权限")
             }
+            return null
         }
-        if (request.isDevice && !request.isParent && !request.hasIntegration &&
-            !isDeviceRouteAllowed(request.method, request.path)
-        ) {
-            return LanAccessDecision(403, "forbidden")
-        }
-        return null
+        return LanAccessDecision(403, "forbidden")
     }
 
     override fun maxRequestBodyBytes(path: String, isPublicApi: Boolean, isParent: Boolean, isDevice: Boolean): Long = when {
@@ -151,7 +185,7 @@ internal class RuntimeLanPolicy(
         val octets = IntArray(4)
         for (i in 0..3) {
             val p = parts[i]
-            if (p.isEmpty() || p.length > 3 || p.any { it !in '0'..'9' }) return false
+            if (p.isEmpty() || p.length > 3 || (p.length > 1 && p[0] == '0') || p.any { it !in '0'..'9' }) return false
             val v = p.toIntOrNull() ?: return false
             if (v !in 0..255) return false
             octets[i] = v
@@ -160,10 +194,12 @@ internal class RuntimeLanPolicy(
             octets[0] == 127 ||
             (octets[0] == 192 && octets[1] == 168) ||
             (octets[0] == 172 && octets[1] in 16..31) ||
+            (octets[0] == 100 && octets[1] in 64..127) ||
             (octets[0] == 169 && octets[1] == 254)
     }
 
     companion object {
+        private const val BASE_RECENTLY_VERIFIED_WINDOW_MS = 120_000L
         private const val MEDIA_PREFIX = "/api/media/"
         private const val MAX_PARENT_BODY = 24_000_000L
         private const val MAX_DEVICE_BODY = 3_000_000L

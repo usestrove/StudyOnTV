@@ -61,6 +61,20 @@ class DeviceBridge(private val activity: Activity, private val connectionAllowed
     fun lanInfo(): String = if (connectionAllowed) DeviceRuntime.connection(activity).toString() else ""
 
     @JavascriptInterface
+    fun isLauncherHidden(): Boolean = connectionAllowed && LauncherIcon.hidden(activity)
+
+    @JavascriptInterface
+    fun restoreLauncherIcon(): Boolean {
+        if (!connectionAllowed) return false
+        return try {
+            !LauncherIcon.setHidden(activity, false)
+        } catch (e: Exception) {
+            Diag.warn("Launcher", "on-device restore icon failed: ${e.message}")
+            false
+        }
+    }
+
+    @JavascriptInterface
     fun openParent() {
         GateService.onOpeningParent()
         activity.runOnUiThread {
@@ -86,7 +100,7 @@ class DeviceBridge(private val activity: Activity, private val connectionAllowed
         if (!quizUnlockAllowed()) return JSONObject().put("ok", false).put("error", "disabled").toString()
         if (!AdminAuth.verify(activity, value)) return JSONObject().put("ok", false).put("error", "wrong").toString()
         return try {
-            AdminAuth.markVerified()
+            // 锁定页临时解锁仅放行娱乐观看时长，绝不顺带放开系统设置与防卸载校验（避免 2 分钟内被卸载）
             val status = DeviceRuntime.learning.remote("unlock", QUIZ_UNLOCK_MINUTES, "quiz")
             Diag.info("Auth", "家长在锁定页临时解锁 $QUIZ_UNLOCK_MINUTES 分钟")
             GateService.hideGates()
@@ -211,6 +225,7 @@ class DeviceBridge(private val activity: Activity, private val connectionAllowed
 
     @JavascriptInterface
     fun backToQuiz() {
+        AdminAuth.clearVerified()
         activity.runOnUiThread {
             activity.startActivity(Intent(activity, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
             if (activity is ParentActivity) activity.finish()

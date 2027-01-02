@@ -48,7 +48,10 @@ object ParentFileExporter {
     private const val CACHE_TTL_MS = 24L * 60L * 60L * 1000L
     private const val MAX_CACHED_FILES = 16
 
-    private val ALLOWED_EXTENSIONS = setOf("zip", "json", "md", "txt", "jpg", "jpeg", "png")
+    private val ALLOWED_EXTENSIONS = setOf(
+        "zip", "json", "md", "txt", "jpg", "jpeg", "png",
+        "pdf", "csv", "html", "docx", "mp3", "wav", "m4a"
+    )
     private val INVALID_NAME_CHARS = Regex("[\\\\/:*?\"<>|\\p{Cntrl}]+")
 
     private data class ExportSession(
@@ -158,7 +161,9 @@ object ParentFileExporter {
         val ext = if (rawExt in ALLOWED_EXTENSIONS) rawExt else "txt"
         val cleanStem = rawStem.trim('.', ' ', '-').ifEmpty { "studyontv-export" }
         val maxStemLen = (96 - ext.length - 1).coerceAtLeast(8)
-        val stem = if (cleanStem.length > maxStemLen) cleanStem.substring(0, maxStemLen) else cleanStem
+        val stem = (if (cleanStem.length > maxStemLen) cleanStem.substring(0, maxStemLen) else cleanStem)
+            .trimEnd('.', ' ', '-')
+            .ifEmpty { "studyontv-export" }
         return "$stem.$ext"
     }
 
@@ -168,6 +173,13 @@ object ParentFileExporter {
         "jpg", "jpeg" -> "image/jpeg"
         "png" -> "image/png"
         "txt" -> "text/plain"
+        "pdf" -> "application/pdf"
+        "csv" -> "text/csv"
+        "html" -> "text/html"
+        "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        "mp3" -> "audio/mpeg"
+        "wav" -> "audio/wav"
+        "m4a" -> "audio/mp4"
         // MediaStore 对 text/plain 之外的 Markdown 易自动拼 .txt，使用通用二进制 MIME 保留原 .md 扩展名
         else -> "application/octet-stream"
     }
@@ -176,8 +188,50 @@ object ParentFileExporter {
         "jpg", "jpeg" -> "image/jpeg"
         "png" -> "image/png"
         "zip" -> "application/zip"
-        // 微信对 text/plain 常按纯文本而非文件附件处理，.json / .md / .txt 统一用 application/octet-stream 走文件发送
+        "pdf" -> "application/pdf"
+        "mp3" -> "audio/mpeg"
+        "wav" -> "audio/wav"
+        "m4a" -> "audio/mp4"
+        // 微信对 text/plain 常按纯文本而非文件附件处理，.json / .md / .txt / .csv 等统一走通用附件
         else -> "application/octet-stream"
+    }
+
+    private fun b64Val(c: Char): Int = when (c) {
+        in 'A'..'Z' -> c.code - 'A'.code
+        in 'a'..'z' -> c.code - 'a'.code + 26
+        in '0'..'9' -> c.code - '0'.code + 52
+        '+' -> 62
+        '/' -> 63
+        else -> -1
+    }
+
+    private fun decodeBase64(raw: String): ByteArray? {
+        val clean = StringBuilder(raw.length)
+        for (ch in raw) if (!ch.isWhitespace()) clean.append(ch)
+        val len = clean.length
+        if (len == 0) return ByteArray(0)
+        if (len % 4 != 0) return null
+        val pad = when {
+            clean[len - 1] == '=' && clean[len - 2] == '=' -> 2
+            clean[len - 1] == '=' -> 1
+            else -> 0
+        }
+        val out = ByteArray((len / 4) * 3 - pad)
+        var outIdx = 0
+        var i = 0
+        while (i < len) {
+            val v0 = b64Val(clean[i]); val v1 = b64Val(clean[i + 1])
+            val c2 = clean[i + 2]; val c3 = clean[i + 3]
+            val v2 = if (c2 == '=' && i + 4 == len) 0 else b64Val(c2)
+            val v3 = if (c3 == '=' && i + 4 == len) 0 else b64Val(c3)
+            if (v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0 || (c2 == '=' && c3 != '=')) return null
+            val triple = (v0 shl 18) or (v1 shl 12) or (v2 shl 6) or v3
+            out[outIdx++] = ((triple ushr 16) and 0xFF).toByte()
+            if (outIdx < out.size) out[outIdx++] = ((triple ushr 8) and 0xFF).toByte()
+            if (outIdx < out.size) out[outIdx++] = (triple and 0xFF).toByte()
+            i += 4
+        }
+        return out
     }
 
     private fun handleSingleShot(context: Context, payload: JSONObject): String {
@@ -185,11 +239,7 @@ object ParentFileExporter {
         val mime = payload.optString("mimeType")
         val share = payload.optBoolean("share", true)
         val b64 = payload.optString("base64")
-        val bytes = try {
-            Base64.decode(b64, Base64.DEFAULT)
-        } catch (_: Exception) {
-            return errJson("invalid_base64")
-        }
+        val bytes = decodeBase64(b64) ?: return errJson("invalid_base64")
         if (bytes.size.toLong() > MAX_EXPORT_BYTES) return errJson("file_too_large")
         val stagingDir = File(context.cacheDir, STAGING_DIR).apply { mkdirs() }
         val tempFile = File(stagingDir, "single-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(8)}.part")
@@ -228,18 +278,19 @@ object ParentFileExporter {
         val id = payload.optString("id").trim()
         val b64 = payload.optString("base64")
         val session = synchronized(sessionsLock) { sessions[id] } ?: return errJson("session_not_found")
-        val bytes = try {
-            Base64.decode(b64, Base64.DEFAULT)
-        } catch (_: Exception) {
-            return errJson("invalid_base64")
-        }
+        val bytes = decodeBase64(b64) ?: return errJson("invalid_base64")
         synchronized(sessionsLock) {
             val active = sessions[id] ?: return errJson("session_not_found")
             if (active.writtenBytes + bytes.size > MAX_EXPORT_BYTES) {
                 sessions.remove(id)?.tempFile?.delete()
                 return errJson("file_too_large")
             }
-            FileOutputStream(active.tempFile, true).use { it.write(bytes) }
+            try {
+                FileOutputStream(active.tempFile, true).use { it.write(bytes) }
+            } catch (e: Exception) {
+                sessions.remove(id)?.tempFile?.delete()
+                return errJson(e.message ?: "write_failed")
+            }
             active.writtenBytes += bytes.size
         }
         return JSONObject().put("ok", true).put("handled", true).toString()
@@ -287,7 +338,9 @@ object ParentFileExporter {
         share: Boolean
     ): JSONObject {
         val mediaUri = saveToDownloadsMediaStore(context, safeName, sourceFile)
-        val savedPath = if (mediaUri != null) "Download/StudyOnTV/$safeName" else ""
+        val legacySavedPath = if (mediaUri == null) saveToLegacyExternalDownloads(context, safeName, sourceFile) else ""
+        val saved = mediaUri != null || legacySavedPath.isNotEmpty()
+        val savedPath = if (mediaUri != null) "Download/StudyOnTV/$safeName" else legacySavedPath
         val providerUri = writeProviderCacheIfSupported(context, safeName, sourceFile)
         val shareUri = providerUri ?: mediaUri
         if (share && shareUri != null) {
@@ -297,12 +350,12 @@ object ParentFileExporter {
                     .put("ok", true)
                     .put("handled", true)
                     .put("mode", "shared")
-                    .put("saved", mediaUri != null)
+                    .put("saved", saved)
                     .put("savedPath", savedPath)
                     .put("filename", safeName)
             }
         }
-        if (mediaUri != null) {
+        if (saved) {
             return JSONObject()
                 .put("ok", true)
                 .put("handled", true)
@@ -315,6 +368,20 @@ object ParentFileExporter {
             .put("ok", false)
             .put("handled", false)
             .put("error", "storage_unavailable")
+    }
+
+    /** Android 5-9 零权限回退：落盘到应用专属外部下载目录，避免无 MediaStore.Downloads 时纯保存失败。 */
+    private fun saveToLegacyExternalDownloads(context: Context, safeName: String, sourceFile: File): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return ""
+        return try {
+            val base = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: return ""
+            val dir = File(base, "StudyOnTV").apply { mkdirs() }
+            val dest = File(dir, safeName)
+            sourceFile.copyTo(dest, overwrite = true)
+            dest.absolutePath
+        } catch (_: Throwable) {
+            ""
+        }
     }
 
     private fun saveToDownloadsMediaStore(context: Context, safeName: String, sourceFile: File): Uri? {

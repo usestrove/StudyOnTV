@@ -56,8 +56,16 @@ object ParentLocalBackupStore {
         val auto: Boolean,
         val tempFile: File,
         val createdAt: Long,
+        val createdAtMono: Long,
         var writtenBytes: Long = 0L
     )
+
+    private val monoStartNano = System.nanoTime()
+
+    private fun defaultMonotonicMs(): Long {
+        val elapsed = try { android.os.SystemClock.elapsedRealtime() } catch (_: Throwable) { 0L }
+        return if (elapsed > 0L) elapsed else ((System.nanoTime() - monoStartNano) / 1_000_000L) + 1_000L
+    }
 
     private data class ReadCache(
         val id: String,
@@ -152,21 +160,38 @@ object ParentLocalBackupStore {
         return commitBackupBytes(rootDir, deviceKey, deviceName, auto, bytes, nowMs)
     }
 
-    private fun handleSaveStart(rootDir: File, payload: JSONObject, nowMs: Long): String = synchronized(lock) {
-        pruneStaleSessionsLocked(nowMs)
-        if (sessions.size >= MAX_CONCURRENT_SESSIONS) return errJson("too_many_sessions")
-        val staging = File(rootDir, STAGING_DIR_NAME).apply { mkdirs() }
-        val id = "s_" + UUID.randomUUID().toString().replace("-", "").take(16)
-        val tempFile = File(staging, "$id.part")
-        sessions[id] = WriteSession(
-            id = id,
-            deviceKey = normalizeDeviceKey(payload.optString("deviceKey")),
-            deviceName = normalizeDeviceName(payload.optString("deviceName")),
-            auto = payload.optBoolean("auto", false),
-            tempFile = tempFile,
-            createdAt = nowMs
-        )
-        JSONObject().put("ok", true).put("handled", true).put("id", id).toString()
+    private fun handleSaveStart(rootDir: File, payload: JSONObject, nowMs: Long): String {
+        val expired: List<WriteSession>
+        val activeFiles: Set<String>
+        val result = synchronized(lock) {
+            expired = collectStaleSessionsLocked(nowMs)
+            if (sessions.size >= MAX_CONCURRENT_SESSIONS) {
+                activeFiles = sessions.values.map { it.tempFile.name }.toSet()
+                return@synchronized errJson("too_many_sessions")
+            }
+            val staging = File(rootDir, STAGING_DIR_NAME).apply { mkdirs() }
+            val id = "s_" + UUID.randomUUID().toString().replace("-", "").take(16)
+            val tempFile = File(staging, "$id.part")
+            sessions[id] = WriteSession(
+                id = id,
+                deviceKey = normalizeDeviceKey(payload.optString("deviceKey")),
+                deviceName = normalizeDeviceName(payload.optString("deviceName")),
+                auto = payload.optBoolean("auto", false),
+                tempFile = tempFile,
+                createdAt = nowMs,
+                createdAtMono = defaultMonotonicMs()
+            )
+            activeFiles = sessions.values.map { it.tempFile.name }.toSet()
+            JSONObject().put("ok", true).put("handled", true).put("id", id).toString()
+        }
+        // 在释放全局 lock 后再获取单会话锁删临时文件，避免与 handleSaveChunk 形成 AB-BA 死锁
+        for (s in expired) {
+            synchronized(s) {
+                try { s.tempFile.delete() } catch (_: Throwable) { }
+            }
+        }
+        cleanupOrphanStagingFiles(rootDir, activeFiles, nowMs)
+        return result
     }
 
     private fun handleSaveChunk(payload: JSONObject): String {
@@ -175,43 +200,59 @@ object ParentLocalBackupStore {
         if (id.isEmpty() || chunk.isEmpty()) return errJson("invalid_chunk")
         val bytes = chunk.toByteArray(Charsets.UTF_8)
         val session = synchronized(lock) { sessions[id] } ?: return errJson("session_not_found")
-        return synchronized(session) {
+        var removeAfter = false
+        val resp = synchronized(session) {
             if (session.writtenBytes + bytes.size > MAX_SINGLE_RAW_BYTES) {
-                synchronized(lock) { sessions.remove(id) }
+                removeAfter = true
                 try { session.tempFile.delete() } catch (_: Throwable) { }
-                return errJson("backup_too_large")
+                return@synchronized errJson("backup_too_large")
             }
             try {
                 FileOutputStream(session.tempFile, true).use { it.write(bytes) }
                 session.writtenBytes += bytes.size
                 JSONObject().put("ok", true).put("handled", true).put("written", session.writtenBytes).toString()
             } catch (e: Exception) {
-                synchronized(lock) { sessions.remove(id) }
+                removeAfter = true
                 try { session.tempFile.delete() } catch (_: Throwable) { }
                 errJson(e.message ?: "write_failed")
             }
         }
+        if (removeAfter) {
+            synchronized(lock) {
+                if (sessions[id] === session) sessions.remove(id)
+            }
+        }
+        return resp
     }
 
     private fun handleSaveFinish(rootDir: File, payload: JSONObject, nowMs: Long): String {
         val id = payload.optString("id").trim()
         val session = synchronized(lock) { sessions.remove(id) } ?: return errJson("session_not_found")
+        val bytes = synchronized(session) {
+            try {
+                if (!session.tempFile.isFile || session.tempFile.length() <= 0L) return errJson("empty_backup")
+                if (session.tempFile.length() > MAX_SINGLE_RAW_BYTES) return errJson("backup_too_large")
+                session.tempFile.readBytes()
+            } catch (e: Exception) {
+                return errJson(e.message ?: "save_failed")
+            } finally {
+                try { session.tempFile.delete() } catch (_: Throwable) { }
+            }
+        }
         return try {
-            if (!session.tempFile.isFile || session.tempFile.length() <= 0L) return errJson("empty_backup")
-            if (session.tempFile.length() > MAX_SINGLE_RAW_BYTES) return errJson("backup_too_large")
-            val bytes = session.tempFile.readBytes()
             commitBackupBytes(rootDir, session.deviceKey, session.deviceName, session.auto, bytes, nowMs)
         } catch (e: Exception) {
             errJson(e.message ?: "save_failed")
-        } finally {
-            try { session.tempFile.delete() } catch (_: Throwable) { }
         }
     }
 
     private fun handleSaveCancel(payload: JSONObject): String {
         val id = payload.optString("id").trim()
-        synchronized(lock) {
-            sessions.remove(id)?.tempFile?.delete()
+        val session = synchronized(lock) { sessions.remove(id) }
+        if (session != null) {
+            synchronized(session) {
+                try { session.tempFile.delete() } catch (_: Throwable) { }
+            }
         }
         return JSONObject().put("ok", true).put("handled", true).toString()
     }
@@ -523,13 +564,30 @@ object ParentLocalBackupStore {
     private fun normalizeDeviceName(raw: String): String =
         raw.trim().ifEmpty { "StudyOnTV" }.take(64)
 
-    private fun pruneStaleSessionsLocked(nowMs: Long) {
+    private fun collectStaleSessionsLocked(nowMs: Long): List<WriteSession> {
+        val nowMono = defaultMonotonicMs()
+        val expired = ArrayList<WriteSession>()
         val it = sessions.entries.iterator()
         while (it.hasNext()) {
             val entry = it.next()
-            if (nowMs - entry.value.createdAt > SESSION_TTL_MS) {
-                try { entry.value.tempFile.delete() } catch (_: Throwable) { }
+            val s = entry.value
+            val expiredByMono = nowMono >= s.createdAtMono && nowMono - s.createdAtMono > SESSION_TTL_MS
+            val expiredByWall = nowMs < s.createdAt || nowMs - s.createdAt > SESSION_TTL_MS
+            if (expiredByMono || expiredByWall) {
+                expired.add(s)
                 it.remove()
+            }
+        }
+        return expired
+    }
+
+    private fun cleanupOrphanStagingFiles(rootDir: File, activeFileNames: Set<String>, nowMs: Long) {
+        val staging = File(rootDir, STAGING_DIR_NAME)
+        val files = staging.listFiles() ?: return
+        for (f in files) {
+            if (!f.isFile || !f.name.endsWith(".part") || f.name in activeFileNames) continue
+            if (nowMs - f.lastModified() > SESSION_TTL_MS) {
+                try { f.delete() } catch (_: Throwable) { }
             }
         }
     }

@@ -189,6 +189,8 @@
       var ansList = $('dictAnsList');
       if (ansList && ansList.innerHTML) ansList.innerHTML = '';
       if (state.screen === 'dictation') {
+        // 先脱离 dictation 视图再走 route，避免 route 内部 pollDictation 早于 quiz/start 返回时再次重入 route 死循环
+        state.screen = '';
         app.nativeCall('stopReading');
         if (app.route) app.route(true);
       }
@@ -197,6 +199,10 @@
 
     var enteredNow = state.screen !== 'dictation';
     if (enteredNow) {
+      if (state.screen === 'pair') return;
+      if (app.isPinModalOpen && app.isPinModalOpen() && app.closePinModal) app.closePinModal();
+      state.choosingChild = false;
+      app.rt.startGen = (app.rt.startGen || 0) + 1;
       app.show('dictation');
     }
     ensureFastTimer();

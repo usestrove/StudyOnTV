@@ -3,6 +3,8 @@ package com.studyontv.parent
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -25,6 +27,10 @@ class ParentHomeActivity : Activity() {
     private var pendingRefreshDevice: DeviceStore.SavedDevice? = null
     private var lastUpdateInfo: ParentUpdater.UpdateInfo? = null
     private var usingCustomRuntimeRoot = false
+    private val bootHealthyHandler = Handler(Looper.getMainLooper())
+    private val bootHealthyTask = Runnable {
+        if (!isFinishing && !isDestroyed) ParentRuntimeManager.markBootHealthy(this)
+    }
     private val onSelfApkReady: (String) -> Unit = {
         runOnUiThread {
             if (!isFinishing && !isDestroyed && !usingCustomRuntimeRoot) {
@@ -58,7 +64,6 @@ class ParentHomeActivity : Activity() {
         ParentApkPreloader.addSelfReadyListener(onSelfApkReady)
         if (osShell.attach(savedInstanceState)) {
             usingCustomRuntimeRoot = true
-            ParentRuntimeManager.markBootHealthy(this)
             ParentRuntimeManager.startCheck(this)
             ParentApkPreloader.preDownloadTargetApksIfNeeded(this)
             return
@@ -67,7 +72,6 @@ class ParentHomeActivity : Activity() {
         if (customRoot != null) {
             usingCustomRuntimeRoot = true
             setContentView(customRoot)
-            ParentRuntimeManager.markBootHealthy(this)
             ParentRuntimeManager.startCheck(this)
             ParentApkPreloader.preDownloadTargetApksIfNeeded(this)
             return
@@ -86,6 +90,7 @@ class ParentHomeActivity : Activity() {
 
                 override fun onPullRefresh() = triggerLanScan(fromPull = true)
                 override fun onOpenDevice(dev: DeviceStore.SavedDevice) = openDeviceConsole(dev)
+                override fun onLongPressDevice(dev: DeviceStore.SavedDevice) = showDeviceManageSheet(dev)
                 override fun onUpgradeDevice(dev: DeviceStore.SavedDevice) =
                     openAdbWizard(prefillIp = dev.ip, fixOnly = false, flavor = if (dev.isTv) "tv" else "mobile")
                 override fun onAddDevice() = openAdbWizard(prefillIp = null, fixOnly = false)
@@ -119,6 +124,8 @@ class ParentHomeActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        bootHealthyHandler.removeCallbacks(bootHealthyTask)
+        bootHealthyHandler.postDelayed(bootHealthyTask, 3_000L)
         if (osShell.isActive) { osShell.onResume(); return }
         if (usingCustomRuntimeRoot) return
         devices = DeviceStore.load(this)
@@ -146,7 +153,11 @@ class ParentHomeActivity : Activity() {
         }
     }
 
-    override fun onPause() { osShell.onPause(); super.onPause() }
+    override fun onPause() {
+        bootHealthyHandler.removeCallbacks(bootHealthyTask)
+        osShell.onPause()
+        super.onPause()
+    }
     override fun onStop() { osShell.onStop(); super.onStop() }
     override fun onNewIntent(intent: Intent?) { super.onNewIntent(intent); setIntent(intent); osShell.onNewIntent(intent) }
     @Deprecated("Deprecated in Java")
@@ -158,6 +169,7 @@ class ParentHomeActivity : Activity() {
     override fun onBackPressed() { if (osShell.isActive && osShell.onBackPressed()) return; super.onBackPressed() }
 
     override fun onDestroy() {
+        bootHealthyHandler.removeCallbacks(bootHealthyTask)
         osShell.onDestroy()
         ParentRuntimeManager.removeChangedListener(onRuntimeChanged)
         ParentApkPreloader.removeSelfReadyListener(onSelfApkReady)
@@ -297,6 +309,29 @@ class ParentHomeActivity : Activity() {
                 }
             }
         }
+    }
+
+    private fun showDeviceManageSheet(dev: DeviceStore.SavedDevice) {
+        val pinLabel = if (dev.pinned) "取消置顶" else "置顶设备"
+        ParentUi.showBottomSheet(
+            activity = this,
+            p = ParentUi.palette(this),
+            title = dev.name,
+            subtitle = dev.host,
+            items = listOf(
+                Triple(pinLabel, "") {
+                    devices = DeviceStore.togglePin(this, dev.id)
+                    refreshHomeViews(force = true)
+                    Toast.makeText(this, if (dev.pinned) "已取消置顶" else "已置顶", Toast.LENGTH_SHORT).show()
+                },
+                Triple("移除设备", "") {
+                    devices = DeviceStore.remove(this, dev.id)
+                    onlineIds = onlineIds - dev.id
+                    refreshHomeViews(force = true)
+                    Toast.makeText(this, "已移除设备", Toast.LENGTH_SHORT).show()
+                }
+            )
+        )
     }
 
     private fun openDeviceConsole(dev: DeviceStore.SavedDevice) {

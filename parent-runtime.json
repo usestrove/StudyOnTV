@@ -1,15 +1,15 @@
 {
-  "runtimeVersion": "1.0.16",
-  "runtimeCode": 17,
+  "runtimeVersion": "1.0.21",
+  "runtimeCode": 22,
   "minHostApi": 1,
   "maxHostApi": 2,
-  "notes": "新增定期自动本地备份：手机家长端默认每天自动将题库、错题本与档案备份到手机本地存储，浏览器访问则存入浏览器数据库，支持按天/每3天/每周设置、手动立即备份、行内一键恢复与导出，防止电视误清理数据后丢失题库。",
-  "publishedAt": "2026-12-31T10:20:18.436Z",
+  "notes": "- 新增 mDNS 局域网发现并优化 Wi-Fi 直连与探测超时，改善同局域网偶发连不上设备的问题\n- 支持同时记住设备的局域网与 Tailscale 或域名地址，切换网络后自动回连",
+  "publishedAt": "2027-01-02T10:38:32.104Z",
   "apk": {
-    "name": "StudyOnTV-ParentRuntime-v1.0.16.apk",
-    "url": "https://raw.githubusercontent.com/chadyi/StudyOnTV/d8706570d9b8293e4fc6e914c331a2ab7be98a86/StudyOnTV-ParentRuntime-v1.0.16.apk",
-    "sha256": "e5419dcc922dce1a58f30f2a224b64a55ea9c821b8246cbc2e28ad7461cb842a",
-    "size": 197924,
+    "name": "StudyOnTV-ParentRuntime-v1.0.21.apk",
+    "url": "https://raw.githubusercontent.com/chadyi/StudyOnTV/d34f04875e393030cc6c56d2a3c474525751debb/StudyOnTV-ParentRuntime-v1.0.21.apk",
+    "sha256": "0eacc6aaae411b09cbb3ed00156a86ca91745ac151decb4af57344097cb37f61",
+    "size": 216353,
     "pgyerUrl": "https://www.pgyer.com/SPR-android-t",
     "pgyerAppKey": "288a0914f4bd39f2c094f1084c58c89e"
   }

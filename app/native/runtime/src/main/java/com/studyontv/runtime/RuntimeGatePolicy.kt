@@ -1,5 +1,6 @@
 package com.studyontv.runtime
 
+import android.app.Service
 import android.os.SystemClock
 import com.studyontv.host.CountdownInput
 import com.studyontv.host.FullscreenAction
@@ -21,7 +22,9 @@ internal class RuntimeGatePolicy(
     },
     private val standbyVerifier: (String?, Boolean) -> Boolean = { _, _ -> false },
     private val onStandbyChanged: (Boolean) -> Unit = { },
-    private val mediaPlaybackActiveProvider: () -> Boolean = { true }
+    private val mediaPlaybackActiveProvider: () -> Boolean = { true },
+    private val onTempUnlockObserved: () -> Unit = { },
+    private val gateServiceProvider: () -> Service? = { null }
 ) : GatePolicy {
 
     companion object {
@@ -37,8 +40,24 @@ internal class RuntimeGatePolicy(
         internal const val MEDIA_PAUSE_DEBOUNCE_MS = 6_000L
     }
 
+    /** 锁屏期间互斥的临时放行窗口，用单一不可变快照替代零散时间戳字段，防止跨线程半更新与窗口串台。 */
+    private sealed interface GateAllowance {
+        object None : GateAllowance
+        data class ParentLaunch(val untilMs: Long) : GateAllowance
+        data class TextInput(val untilMs: Long) : GateAllowance
+        data class ExemptAppLaunch(val pkg: String, val untilMs: Long) : GateAllowance
+        data class PhotoCapture(
+            val token: String,
+            val allowedPackages: Set<String>,
+            val untilMs: Long,
+            val launchGraceUntilMs: Long,
+            val sawExternalCamera: Boolean = false
+        ) : GateAllowance
+    }
+
     @Volatile private var lastTickIsTv: Boolean? = null
     @Volatile private var lastTickHasGate: Boolean = false
+    @Volatile private var lastTickFree: Boolean = false
     @Volatile private var lastTickStaleWhitelist: Boolean = false
     @Volatile private var lastTickStandbyForeground: Boolean = false
     @Volatile private var lastLoggedStaleKey: String = ""
@@ -48,18 +67,11 @@ internal class RuntimeGatePolicy(
     @Volatile private var lastIssuedLaunchAt: Long = -1L
     @Volatile private var lastCountedFullscreenAt: Long = -1L
     @Volatile private var fallbackUntilElapsed: Long = 0L
-    @Volatile private var parentLaunchGraceUntil: Long = 0L
-    @Volatile private var textInputGraceUntil: Long = 0L
-    @Volatile private var exemptLaunchPkg: String = ""
-    @Volatile private var exemptLaunchUntil: Long = 0L
-    @Volatile private var photoCaptureToken: String = ""
-    @Volatile private var photoCaptureUntil: Long = 0L
-    @Volatile private var photoCaptureLaunchUntil: Long = 0L
-    @Volatile private var photoCaptureAllowedPackages: Set<String> = emptySet()
-    @Volatile private var photoCaptureSawExternalCamera: Boolean = false
+    @Volatile private var allowance: GateAllowance = GateAllowance.None
     @Volatile private var overlayAdminActive: Boolean = false
     @Volatile private var cachedConfigRaw: String = ""
     @Volatile private var cachedPauseWhenNotPlaying: Boolean = false
+    @Volatile private var cachedCountdownPrefs: RuntimeCountdownOverlay.Prefs = RuntimeCountdownOverlay.Prefs()
     @Volatile private var lastMediaPlayingAtMs: Long = -1L
     @Volatile private var lastMediaPauseLogPkg: String = ""
     private val jvmStartNano: Long = System.nanoTime()
@@ -70,21 +82,32 @@ internal class RuntimeGatePolicy(
     }
 
     internal fun beginParentLaunchGrace(nowMs: Long = nowElapsedMs(), graceMs: Long = 3_000L) {
-        parentLaunchGraceUntil = nowMs + graceMs.coerceAtLeast(0L)
+        if (graceMs > 0L) {
+            allowance = GateAllowance.ParentLaunch(nowMs + graceMs)
+        } else if (allowance is GateAllowance.ParentLaunch) {
+            allowance = GateAllowance.None
+        }
     }
 
     internal fun beginTextInputGrace(nowMs: Long = nowElapsedMs(), graceMs: Long = 2_000L) {
-        textInputGraceUntil = nowMs + graceMs.coerceAtLeast(0L)
+        if (graceMs > 0L) {
+            allowance = GateAllowance.TextInput(nowMs + graceMs)
+        } else if (allowance is GateAllowance.TextInput) {
+            allowance = GateAllowance.None
+        }
     }
 
     internal fun beginExemptAppLaunchGrace(pkg: String, nowMs: Long = nowElapsedMs(), graceMs: Long = 4_000L) {
-        exemptLaunchPkg = pkg.trim()
-        exemptLaunchUntil = if (exemptLaunchPkg.isNotEmpty() && graceMs > 0L) nowMs + graceMs else 0L
+        val trimmed = pkg.trim()
+        if (trimmed.isNotEmpty() && graceMs > 0L) {
+            allowance = GateAllowance.ExemptAppLaunch(trimmed, nowMs + graceMs)
+        } else if (allowance is GateAllowance.ExemptAppLaunch) {
+            allowance = GateAllowance.None
+        }
     }
 
     internal fun clearExemptAppLaunchGrace() {
-        exemptLaunchPkg = ""
-        exemptLaunchUntil = 0L
+        if (allowance is GateAllowance.ExemptAppLaunch) allowance = GateAllowance.None
     }
 
     internal fun beginPhotoCapture(
@@ -94,44 +117,49 @@ internal class RuntimeGatePolicy(
         maxDurationMs: Long = 180_000L,
         launchGraceMs: Long = 4_000L
     ) {
-        photoCaptureToken = token
-        photoCaptureAllowedPackages = allowedPackages
-        photoCaptureUntil = nowMs + maxDurationMs.coerceAtLeast(0L)
-        photoCaptureLaunchUntil = nowMs + launchGraceMs.coerceAtLeast(0L)
-        photoCaptureSawExternalCamera = false
+        allowance = GateAllowance.PhotoCapture(
+            token = token,
+            allowedPackages = allowedPackages,
+            untilMs = nowMs + maxDurationMs.coerceAtLeast(0L),
+            launchGraceUntilMs = nowMs + launchGraceMs.coerceAtLeast(0L),
+            sawExternalCamera = false
+        )
     }
 
     internal fun extendPhotoLaunchGrace(token: String, nowMs: Long = nowElapsedMs(), launchGraceMs: Long = 3_000L) {
-        if (token.isEmpty() || token != photoCaptureToken || photoCaptureUntil <= nowMs) return
-        photoCaptureLaunchUntil = maxOf(photoCaptureLaunchUntil, nowMs + launchGraceMs.coerceAtLeast(0L))
+        val cur = allowance as? GateAllowance.PhotoCapture ?: return
+        if (token.isEmpty() || token != cur.token || cur.untilMs <= nowMs) return
+        allowance = cur.copy(launchGraceUntilMs = maxOf(cur.launchGraceUntilMs, nowMs + launchGraceMs.coerceAtLeast(0L)))
     }
 
     internal fun endPhotoCapture(token: String? = null, nowMs: Long = nowElapsedMs(), returnGraceMs: Long = 0L): Boolean {
-        if (token != null && token != photoCaptureToken) return false
-        photoCaptureToken = ""
-        photoCaptureUntil = 0L
-        photoCaptureLaunchUntil = 0L
-        photoCaptureAllowedPackages = emptySet()
-        photoCaptureSawExternalCamera = false
-        if (returnGraceMs > 0L) beginTextInputGrace(nowMs, returnGraceMs)
+        val cur = allowance as? GateAllowance.PhotoCapture
+        if (token != null && cur?.token != token) return false
+        allowance = if (returnGraceMs > 0L) GateAllowance.TextInput(nowMs + returnGraceMs) else GateAllowance.None
         return true
     }
 
-    internal fun isPhotoCaptureActive(nowMs: Long = nowElapsedMs()): Boolean = photoCaptureUntil > nowMs
+    internal fun isPhotoCaptureActive(nowMs: Long = nowElapsedMs()): Boolean =
+        (allowance as? GateAllowance.PhotoCapture)?.let { it.untilMs > nowMs } == true
 
     internal fun setOverlayAdminActive(active: Boolean) {
         overlayAdminActive = active
-        parentLaunchGraceUntil = 0L
+        if (allowance is GateAllowance.ParentLaunch) allowance = GateAllowance.None
     }
 
-    internal fun isParentLaunchGraceActive(nowMs: Long = nowElapsedMs()): Boolean = parentLaunchGraceUntil > nowMs
-    internal fun isTextInputGraceActive(nowMs: Long = nowElapsedMs()): Boolean = textInputGraceUntil > nowMs
+    internal fun isParentLaunchGraceActive(nowMs: Long = nowElapsedMs()): Boolean =
+        (allowance as? GateAllowance.ParentLaunch)?.let { it.untilMs > nowMs } == true
+
+    internal fun isTextInputGraceActive(nowMs: Long = nowElapsedMs()): Boolean =
+        (allowance as? GateAllowance.TextInput)?.let { it.untilMs > nowMs } == true
+
     internal fun isOverlayAdminActive(): Boolean = overlayAdminActive
     internal fun lastTickHasGateOverlay(): Boolean = lastTickHasGate
 
     internal fun resetState() {
         lastTickIsTv = null
         lastTickHasGate = false
+        lastTickFree = false
         lastTickStaleWhitelist = false
         lastTickStandbyForeground = false
         lastLoggedStaleKey = ""
@@ -141,34 +169,33 @@ internal class RuntimeGatePolicy(
         lastIssuedLaunchAt = -1L
         lastCountedFullscreenAt = -1L
         fallbackUntilElapsed = 0L
-        parentLaunchGraceUntil = 0L
-        textInputGraceUntil = 0L
-        exemptLaunchPkg = ""
-        exemptLaunchUntil = 0L
-        photoCaptureToken = ""
-        photoCaptureUntil = 0L
-        photoCaptureLaunchUntil = 0L
-        photoCaptureAllowedPackages = emptySet()
-        photoCaptureSawExternalCamera = false
+        allowance = GateAllowance.None
         overlayAdminActive = false
         cachedConfigRaw = ""
         cachedPauseWhenNotPlaying = false
+        cachedCountdownPrefs = RuntimeCountdownOverlay.Prefs()
         lastMediaPlayingAtMs = -1L
         lastMediaPauseLogPkg = ""
     }
 
-    private fun isPauseWhenNotPlayingEnabled(bridge: HostBridge?): Boolean {
+    private fun refreshConfigCache(bridge: HostBridge?) {
         val raw = try { bridge?.configJson().orEmpty() } catch (_: Throwable) { "" }
-        if (raw == cachedConfigRaw) return cachedPauseWhenNotPlaying
-        val enabled = try {
+        if (raw == cachedConfigRaw) return
+        val pauseWhenNotPlaying = try {
             if (raw.isEmpty()) false
             else JSONObject(raw).optJSONObject("ext")?.optBoolean("pauseWhenNotPlaying", false) == true
         } catch (_: Throwable) {
             false
         }
+        val countdownPrefs = RuntimeCountdownOverlay.parsePrefs(raw)
+        cachedPauseWhenNotPlaying = pauseWhenNotPlaying
+        cachedCountdownPrefs = countdownPrefs
         cachedConfigRaw = raw
-        cachedPauseWhenNotPlaying = enabled
-        return enabled
+    }
+
+    private fun isPauseWhenNotPlayingEnabled(bridge: HostBridge?): Boolean {
+        refreshConfigCache(bridge)
+        return cachedPauseWhenNotPlaying
     }
 
     private fun isMediaRecentlyPlaying(nowMs: Long): Boolean {
@@ -180,6 +207,22 @@ internal class RuntimeGatePolicy(
         val last = lastMediaPlayingAtMs
         if (last < 0L || nowMs < last) return false
         return nowMs - last < MEDIA_PAUSE_DEBOUNCE_MS
+    }
+
+    private fun isOverrideModeUnlock(bridge: HostBridge?): Boolean {
+        if (bridge == null) return false
+        return try {
+            val raw = bridge.localApi("GET", "/api/learning/state", "", asParent = false, bypassIntercept = true)
+            val env = JSONObject(raw)
+            if (env.optInt("status", 0) !in 200..299) {
+                false
+            } else {
+                val body = JSONObject(env.optString("body"))
+                body.optJSONObject("learning")?.optJSONObject("override")?.optString("mode") == "unlock"
+            }
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun isTvDevice(): Boolean = bridgeProvider()?.isTv() ?: lastTickIsTv ?: true
@@ -224,7 +267,11 @@ internal class RuntimeGatePolicy(
             lastCountedFullscreenAt = -1L
             fallbackUntilElapsed = 0L
             val relaunchReady = lastFullscreenAt <= 0L || now - lastFullscreenAt >= FULLSCREEN_RELAUNCH_MIN_MS
-            return if (relaunchReady) FullscreenAction.LAUNCH_FULLSCREEN else FullscreenAction.WAIT_COOLDOWN
+            if (relaunchReady) {
+                lastIssuedLaunchAt = now
+                return FullscreenAction.LAUNCH_FULLSCREEN
+            }
+            return FullscreenAction.WAIT_COOLDOWN
         }
         if (fallbackUntilElapsed > 0L) {
             if (now < fallbackUntilElapsed || lastTickHasGate) {
@@ -320,87 +367,108 @@ internal class RuntimeGatePolicy(
         else -> "无障碍覆盖层不可用"
     }
 
+    private fun allowanceDecision(shouldHideGate: Boolean): GateTickDecision = GateTickDecision(
+        active = false,
+        effectiveFree = false,
+        mobileHome = false,
+        protecting = false,
+        gateReason = "",
+        gateExpectedNow = false,
+        wasUsing = false,
+        shouldHideGate = shouldHideGate
+    )
+
+    private fun evaluateAllowance(input: GateTickInput, nowMs: Long): GateTickDecision? {
+        return when (val cur = allowance) {
+            GateAllowance.None -> null
+            is GateAllowance.PhotoCapture -> {
+                if (nowMs >= cur.untilMs || input.settingsBlocked || input.appRestricted) {
+                    allowance = GateAllowance.None
+                    null
+                } else if (input.ownForeground) {
+                    null
+                } else {
+                    val pkgNow = input.pkg
+                    val allowedCameraPkg = pkgNow.isNullOrEmpty() ||
+                        pkgNow == input.ownPackage ||
+                        input.isTransient ||
+                        RuntimePhotoInput.isAllowedCameraOrPickerPackage(pkgNow, cur.allowedPackages)
+                    val sawCamera = cur.sawExternalCamera ||
+                        (allowedCameraPkg && !pkgNow.isNullOrEmpty() && pkgNow != input.ownPackage && !input.isTransient)
+                    if (sawCamera != cur.sawExternalCamera) {
+                        allowance = cur.copy(sawExternalCamera = true)
+                    }
+                    val inLaunchGrace = nowMs < cur.launchGraceUntilMs && !sawCamera
+                    if (allowedCameraPkg || inLaunchGrace) {
+                        allowanceDecision(shouldHideGate = true)
+                    } else {
+                        // 切去非相机/相册应用（如抖音、游戏）或离开相机回桌面，立刻收回拍照放行并按正常管控处理
+                        allowance = GateAllowance.None
+                        null
+                    }
+                }
+            }
+            is GateAllowance.ExemptAppLaunch -> {
+                val pkgNow = input.pkg
+                if (nowMs >= cur.untilMs || (!pkgNow.isNullOrEmpty() && pkgNow == cur.pkg && input.whitelistedNow)) {
+                    allowance = GateAllowance.None
+                    null
+                } else {
+                    val transitioning = pkgNow.isNullOrEmpty() ||
+                        pkgNow == input.ownPackage ||
+                        pkgNow == cur.pkg ||
+                        input.isTransient ||
+                        input.isLauncher ||
+                        input.whitelistedNow
+                    if (transitioning) {
+                        allowanceDecision(shouldHideGate = true)
+                    } else {
+                        // 过渡期内切去非白名单应用，立刻收回启动放行并按正常管控拦截
+                        allowance = GateAllowance.None
+                        null
+                    }
+                }
+            }
+            is GateAllowance.ParentLaunch -> {
+                if (input.ownForeground || nowMs >= cur.untilMs) {
+                    allowance = GateAllowance.None
+                    null
+                } else {
+                    allowanceDecision(shouldHideGate = false)
+                }
+            }
+            is GateAllowance.TextInput -> {
+                if (nowMs >= cur.untilMs) {
+                    allowance = GateAllowance.None
+                    null
+                } else if (input.ownForeground) {
+                    null
+                } else {
+                    allowanceDecision(shouldHideGate = false)
+                }
+            }
+        }
+    }
+
     override fun evaluateTick(input: GateTickInput): GateTickDecision {
         lastTickIsTv = input.isTv
         lastTickHasGate = input.hasGate
+        val enteredFree = input.free && !lastTickFree
+        lastTickFree = input.free
         val nowMs = nowElapsedMs()
         if (input.ownForeground) {
-            parentLaunchGraceUntil = 0L
             overlayAdminActive = false
         } else if (!input.hasGate && overlayAdminActive) {
             overlayAdminActive = false
         } else if (overlayAdminActive && input.free) {
             overlayAdminActive = false
         }
-        if (photoCaptureUntil > 0L) {
-            if (nowMs >= photoCaptureUntil) {
-                endPhotoCapture(token = null, nowMs = nowMs, returnGraceMs = 0L)
-            } else if (!input.ownForeground) {
-                val pkgNow = input.pkg
-                val allowedCameraPkg = pkgNow.isNullOrEmpty() ||
-                    pkgNow == input.ownPackage ||
-                    input.isTransient ||
-                    RuntimePhotoInput.isAllowedCameraOrPickerPackage(pkgNow, photoCaptureAllowedPackages)
-                if (allowedCameraPkg && !pkgNow.isNullOrEmpty() && pkgNow != input.ownPackage && !input.isTransient) {
-                    photoCaptureSawExternalCamera = true
-                }
-                val inLaunchGrace = nowMs < photoCaptureLaunchUntil && !photoCaptureSawExternalCamera
-                if (allowedCameraPkg || inLaunchGrace) {
-                    return GateTickDecision(
-                        active = false,
-                        effectiveFree = false,
-                        mobileHome = false,
-                        protecting = false,
-                        gateReason = "",
-                        gateExpectedNow = false,
-                        wasUsing = false,
-                        shouldHideGate = true
-                    )
-                }
-                // 切去非相机/相册应用（如抖音、游戏）或离开相机回桌面，立刻收回拍照放行并按正常管控处理
-                endPhotoCapture(token = null, nowMs = nowMs, returnGraceMs = 0L)
-            }
-        }
-        if (exemptLaunchUntil > 0L) {
-            val pkgNow = input.pkg
-            if (nowMs >= exemptLaunchUntil || (!pkgNow.isNullOrEmpty() && pkgNow == exemptLaunchPkg && input.whitelistedNow)) {
-                clearExemptAppLaunchGrace()
-            } else {
-                val transitioning = pkgNow.isNullOrEmpty() ||
-                    pkgNow == input.ownPackage ||
-                    pkgNow == exemptLaunchPkg ||
-                    input.isTransient ||
-                    input.isLauncher ||
-                    input.whitelistedNow
-                if (transitioning) {
-                    return GateTickDecision(
-                        active = false,
-                        effectiveFree = false,
-                        mobileHome = false,
-                        protecting = false,
-                        gateReason = "",
-                        gateExpectedNow = false,
-                        wasUsing = false,
-                        shouldHideGate = true
-                    )
-                }
-                // 过渡期内切去非白名单应用，立刻收回启动放行并按正常管控拦截
-                clearExemptAppLaunchGrace()
-            }
-        }
-        if (!input.ownForeground && (isParentLaunchGraceActive(nowMs) || isTextInputGraceActive(nowMs))) {
-            return GateTickDecision(
-                active = false,
-                effectiveFree = false,
-                mobileHome = false,
-                protecting = false,
-                gateReason = "",
-                gateExpectedNow = false,
-                wasUsing = false,
-                shouldHideGate = false
-            )
-        }
         val bridge = bridgeProvider()
+        if (enteredFree && input.monitoring && isOverrideModeUnlock(bridge)) {
+            // 兼容旧底座锁定页直接调用 quizUnlock 且 WebView 抢先销毁未回调 notifyParentUnlock 的场景
+            onTempUnlockObserved()
+        }
+        evaluateAllowance(input, nowMs)?.let { return it }
         val pkg = input.pkg
         val standbyForeground = input.awake && !input.ownForeground && !pkg.isNullOrEmpty() && standbyVerifier(pkg, input.isTv)
         if (standbyForeground != lastTickStandbyForeground) {
@@ -452,14 +520,16 @@ internal class RuntimeGatePolicy(
             dictationGate -> "dictation"
             else -> input.reason
         }
-        val gateExpectedNow = if (standbyForeground) {
+        val feedbackVisible = !input.free && input.hasGate && input.pendingFeedback &&
+            !effectiveWhitelisted && !mobileHome && !exemptNonSettings
+        val feedbackHoldingLearning = !input.free && input.ownForeground && input.pendingFeedback
+        val gateExpectedNow = if (standbyForeground || !effectiveAwake || !input.monitoring) {
             false
         } else {
             input.settingsBlocked || input.appRestricted || dictationGate ||
-                (!input.free && !effectiveWhitelisted && !mobileHome && !exemptNonSettings &&
-                    (gateReason.isNotEmpty() || input.pendingFeedback || input.practiceMode))
+                feedbackVisible || feedbackHoldingLearning ||
+                (!input.free && !effectiveWhitelisted && !mobileHome && !exemptNonSettings && gateReason.isNotEmpty())
         }
-        val feedbackVisible = !input.free && input.hasGate && input.pendingFeedback
         val canPauseOnNoMedia = isPauseWhenNotPlayingEnabled(bridge) &&
             rawActive &&
             !input.free &&
@@ -485,7 +555,7 @@ internal class RuntimeGatePolicy(
         }
         RuntimeAppDailyLimits.onTick(bridge, effectiveInput, pausedByNoMedia = pausedByNoMedia)
         val active = rawActive && !pausedByNoMedia
-        val wasUsing = active && !input.free && !input.appRestricted && !dictationGate && input.reason.isEmpty() && !feedbackVisible
+        val wasUsing = active && !input.free && !input.settingsBlocked && !input.appRestricted && !dictationGate && input.reason.isEmpty() && !feedbackVisible
         val shouldHideGate = if (overlayAdminActive && input.hasGate && effectiveAwake && !input.free) {
             false
         } else {
@@ -533,9 +603,17 @@ internal class RuntimeGatePolicy(
 
     override fun shouldShowCountdown(input: CountdownInput): Boolean {
         val effectivePkgExempt = input.pkgExempt && !lastTickStaleWhitelist
-        return input.showCountdown && input.canOverlay && input.awake && !lastTickStandbyForeground && input.monitoring &&
+        val baseShow = input.showCountdown && input.canOverlay && input.awake && !lastTickStandbyForeground && input.monitoring &&
             !input.ownForeground && !input.settingsBlocked && !effectivePkgExempt &&
             (input.active || input.recentlyActive) && !input.free && !input.dailyGoalDone &&
             input.reasonEmpty && !input.hasOverride && input.secondsLeft > 0L && !input.hasGate
+        if (!baseShow) return false
+        refreshConfigCache(bridgeProvider())
+        val prefs = cachedCountdownPrefs
+        if (!RuntimeCountdownOverlay.shouldShowForRemainingSeconds(input.secondsLeft, prefs.showLastMinutes)) {
+            return false
+        }
+        RuntimeCountdownOverlay.scheduleSyncOnGateService(gateServiceProvider(), prefs.opacityPercent)
+        return true
     }
 }

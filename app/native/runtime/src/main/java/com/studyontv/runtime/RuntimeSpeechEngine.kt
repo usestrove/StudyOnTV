@@ -38,6 +38,8 @@ object RuntimeSpeechEngine {
 
     private val main by lazy { Handler(Looper.getMainLooper()) }
     @Volatile private var generation = 0
+    @Volatile private var engineInstanceSeq = 0
+    @Volatile private var activeEngineInstanceSeq = 0
     private var system: TextToSpeech? = null
     private var ready = false
     private var pending: (() -> Unit)? = null
@@ -56,6 +58,10 @@ object RuntimeSpeechEngine {
     @Volatile private var utteranceStarted = false
     @Volatile private var startWatchdog: Runnable? = null
     @Volatile private var initWatchdog: Runnable? = null
+    @Volatile private var allowEdgeFallback = false
+    @Volatile private var activeSpeechConfig: JSONObject? = null
+    @Volatile private var activeGradingJson = "{}"
+    @Volatile private var activeLocalOnly = false
 
     private fun log(level: String, msg: String) {
         try { RuntimeOsController.currentKernel()?.log(level, "Speech", msg) } catch (_: Throwable) { }
@@ -76,8 +82,11 @@ object RuntimeSpeechEngine {
     }
 
     fun markSpeaking(active: Boolean) {
+        val wasSpeaking = speaking
         speaking = active
-        lastSpokeAt = try { SystemClock.elapsedRealtime() } catch (_: Throwable) { 0L }
+        if (active || wasSpeaking) {
+            lastSpokeAt = try { SystemClock.elapsedRealtime() } catch (_: Throwable) { 0L }
+        }
     }
 
     fun speaking(): Boolean = speaking
@@ -110,6 +119,10 @@ object RuntimeSpeechEngine {
 
     fun normalizeLanguageTag(raw: String): String {
         val tag = raw.trim()
+        if (tag.equals("system", ignoreCase = true)) {
+            val sys = Locale.getDefault().toLanguageTag().trim()
+            return if (sys.isEmpty() || sys.equals("system", ignoreCase = true)) "zh-CN" else normalizeLanguageTag(sys)
+        }
         return when {
             tag.isEmpty() -> "zh-CN"
             tag.startsWith("zh-Hans") || tag == "zh" || tag == "zh-CN" -> "zh-CN"
@@ -159,6 +172,25 @@ object RuntimeSpeechEngine {
         else -> StartTimeoutAction.FAIL
     }
 
+    fun isCurrentEngineInit(callbackEngineSeq: Int, activeEngineSeq: Int, sameInstance: Boolean): Boolean =
+        callbackEngineSeq > 0 && callbackEngineSeq == activeEngineSeq && sameInstance
+
+    fun formatUtteranceId(requestGen: Int, engineSeq: Int, partIndex: Int): String =
+        "sotv-$requestGen-$engineSeq-$partIndex"
+
+    fun matchesCurrentUtterance(utteranceId: String?, currentGen: Int, activeEngineSeq: Int): Boolean {
+        if (utteranceId.isNullOrEmpty()) return false
+        val parts = utteranceId.split("-")
+        val req = parts.getOrNull(1)?.toIntOrNull() ?: return false
+        if (req != currentGen) return false
+        return if (parts.size >= 4) {
+            val eng = parts[2].toIntOrNull() ?: return false
+            eng == activeEngineSeq
+        } else {
+            true
+        }
+    }
+
     fun shouldRebuildOnStartTimeout(
         requestGen: Int, currentGen: Int, started: Boolean, alreadyRetried: Boolean, engineSpeaking: Boolean = false
     ): Boolean = evaluateStartTimeout(requestGen, currentGen, started, alreadyRetried, engineSpeaking) == StartTimeoutAction.REBUILD
@@ -188,8 +220,33 @@ object RuntimeSpeechEngine {
         return out
     }
 
-    fun cloudChunks(text: String, mode: String = "azure"): List<String> =
-        if (mode == "deepseek") packedSentences(text, 400) else chunkCodePointSafe(text, 150)
+    fun cloudChunks(text: String, mode: String = "azure"): List<String> {
+        val limit = if (mode == "deepseek") 400 else 150
+        val raw = packedSentences(text, limit)
+        if (raw.size <= 1) return raw
+        // 将仅含标点的孤立分片并入相邻可发声分片，避免 Edge TTS 因末尾“。”报“朗读内容不含可发声文字”
+        val merged = ArrayList<String>(raw.size)
+        val leadingPunct = StringBuilder()
+        for (chunk in raw) {
+            if (!RuntimeEdgeTts.hasSpeakableContent(chunk)) {
+                if (merged.isNotEmpty()) {
+                    merged[merged.lastIndex] = merged[merged.lastIndex] + chunk
+                } else {
+                    leadingPunct.append(chunk)
+                }
+            } else {
+                if (leadingPunct.isNotEmpty()) {
+                    merged.add(leadingPunct.toString() + chunk)
+                    leadingPunct.setLength(0)
+                } else {
+                    merged.add(chunk)
+                }
+            }
+        }
+        if (merged.isEmpty()) return listOf(text)
+        if (leadingPunct.isNotEmpty()) merged[merged.lastIndex] = merged[merged.lastIndex] + leadingPunct.toString()
+        return merged
+    }
 
     private fun packedSentences(text: String, limit: Int): List<String> {
         val pieces = ArrayList<String>(); val current = StringBuilder()
@@ -198,6 +255,7 @@ object RuntimeSpeechEngine {
         while (i < text.length) {
             val ch = text[i]
             if (Character.isHighSurrogate(ch) && i + 1 < text.length && Character.isLowSurrogate(text[i + 1])) {
+                if (current.isNotEmpty() && current.length + 2 > limit) flush()
                 current.append(ch).append(text[i + 1]); i += 2
                 if (current.length >= limit) flush()
             } else {
@@ -260,6 +318,30 @@ object RuntimeSpeechEngine {
             (octets[0] == 169 && octets[1] == 254)
     }
 
+    fun nextFallbackMode(configuredMode: String, failedMode: String, localOnly: Boolean): String =
+        if (!localOnly && configuredMode == "auto" && failedMode in setOf("deepseek", "azure", "aliyun")) {
+            "edge"
+        } else {
+            "system"
+        }
+
+    fun shouldFallbackSystemToEdge(configuredMode: String, chosenMode: String, localOnly: Boolean, alreadyTriedEdge: Boolean): Boolean =
+        !localOnly && configuredMode == "auto" && chosenMode == "system" && !alreadyTriedEdge
+
+    private fun tryFallbackToEdge(context: Context, text: String, language: String, request: Int, reason: String): Boolean {
+        if (!allowEdgeFallback || activeLocalOnly || request != generation || text.isBlank()) return false
+        val cfg = activeSpeechConfig ?: return false
+        allowEdgeFallback = false
+        log("warn", "system tts failed ($reason) in auto mode, falling back to edge")
+        val edgeParts = cloudChunks(text, "edge")
+        RuntimeSpeechAudioPlayer.cloudPart(
+            context, main, edgeParts, 0, language, cfg, activeGradingJson,
+            mode = "edge", request = request, configuredMode = "edge",
+            localOnly = false, previousCloudError = "", allowSystemFallback = false
+        )
+        return true
+    }
+
     fun read(context: Context, text: String, language: String = "", rate: Double = -1.0) {
         if (text.isBlank()) return
         val app = context.applicationContext
@@ -285,6 +367,10 @@ object RuntimeSpeechEngine {
             stopNow(stopSystem = chosen != "system")
             val request = generation
             cachedContext = app
+            allowEdgeFallback = shouldFallbackSystemToEdge(mode, chosen, secrets.localOnly, alreadyTriedEdge = false)
+            activeSpeechConfig = config
+            activeGradingJson = secrets.gradingJson
+            activeLocalOnly = secrets.localOnly
             val clean = safeTruncate(text, 10000)
             val spoken = when (val override = config.optString("readLanguage").trim()) {
                 "system" -> ""
@@ -292,7 +378,10 @@ object RuntimeSpeechEngine {
                 else -> override
             }
             if (chosen == "system") systemRead(app, clean, spoken, request, config = config)
-            else RuntimeSpeechAudioPlayer.cloudPart(app, main, cloudChunks(clean, chosen), 0, spoken, config, secrets.gradingJson, chosen, request)
+            else RuntimeSpeechAudioPlayer.cloudPart(
+                app, main, cloudChunks(clean, chosen), 0, spoken, config, secrets.gradingJson,
+                chosen, request, configuredMode = mode, localOnly = secrets.localOnly
+            )
         }
     }
 
@@ -331,12 +420,36 @@ object RuntimeSpeechEngine {
         main.post { stopNow() }
     }
 
+    /** 答题解锁或退出锁屏时同步释放朗读 AudioTrack 与 TTS，避免 15 秒空闲缓存阻塞电视切换回 HDMI 信号源音频通路。 */
+    fun releaseAudioHardwareNow() {
+        bumpGeneration()
+        RuntimeSpeechAudioPlayer.stopNow(releaseTrack = true)
+        markSpeaking(false)
+        currentText = ""
+        currentLanguage = ""
+        lastUtteranceId = ""
+        retriedDefault = false
+        retriedSpeakError = false
+        retriedInitTimeout = false
+        utteranceStarted = false
+        allowEdgeFallback = false
+        activeSpeechConfig = null
+        activeGradingJson = "{}"
+        val onMain = try { Looper.myLooper() != null && Looper.myLooper() === Looper.getMainLooper() } catch (_: Throwable) { false }
+        if (onMain) {
+            try { system?.stop() } catch (_: Exception) { }
+        } else {
+            try { main.post { try { system?.stop() } catch (_: Exception) { } } } catch (_: Throwable) { }
+        }
+    }
+
     fun stopRuntime() {
         try {
             main.post {
                 stopNow(stopSystem = true)
                 try { system?.shutdown() } catch (_: Exception) { }
                 system = null
+                activeEngineInstanceSeq = 0
                 ready = false
             }
         } catch (_: Throwable) { }
@@ -382,20 +495,22 @@ object RuntimeSpeechEngine {
         RuntimeSpeechAudioPlayer.stopNow()
         markSpeaking(false); currentText = ""; currentLanguage = ""; lastUtteranceId = ""
         retriedDefault = false; retriedSpeakError = false; retriedInitTimeout = false; utteranceStarted = false
+        allowEdgeFallback = false; activeSpeechConfig = null; activeGradingJson = "{}"
     }
 
     private val progress = object : UtteranceProgressListener() {
         override fun onStart(utteranceId: String?) {
-            val req = utteranceId?.split("-")?.getOrNull(1)?.toIntOrNull()
-            if (req != null && req != generation) return
+            if (!matchesCurrentUtterance(utteranceId, generation, activeEngineInstanceSeq)) return
             utteranceStarted = true
             cancelStartWatchdog()
             markSpeaking(true)
         }
 
         override fun onDone(utteranceId: String?) {
-            val req = utteranceId?.split("-")?.getOrNull(1)?.toIntOrNull()
-            if (req == generation) { utteranceStarted = true; cancelStartWatchdog() }
+            if (matchesCurrentUtterance(utteranceId, generation, activeEngineInstanceSeq)) {
+                utteranceStarted = true
+                cancelStartWatchdog()
+            }
             if (utteranceId != lastUtteranceId) return
             cancelStartWatchdog()
             markSpeaking(false); currentText = ""; currentLanguage = ""; lastUtteranceId = ""
@@ -406,9 +521,11 @@ object RuntimeSpeechEngine {
 
         override fun onError(utteranceId: String?, errorCode: Int) {
             log("warn", "utterance error id=$utteranceId code=$errorCode language=${currentLanguage.ifEmpty { "-" }}")
+            if (!matchesCurrentUtterance(utteranceId, generation, activeEngineInstanceSeq)) return
             val request = utteranceId?.split("-")?.getOrNull(1)?.toIntOrNull() ?: return
-            if (request != generation) return
             cancelStartWatchdog()
+            // 先停掉队列里尚未播放的其余分片，避免重试或降级 Edge 时双路叠音并继续回调 onError
+            try { system?.stop() } catch (_: Exception) { }
             markSpeaking(false)
             val text = currentText; val context = cachedContext
             val fallback = defaultLanguage()
@@ -419,6 +536,9 @@ object RuntimeSpeechEngine {
                     if (request != generation) return@post
                     speakSystem(context, text, fallback, request, "system")
                 }
+                return
+            }
+            if (context != null && tryFallbackToEdge(context, text, currentLanguage, request, "utterance-error-$errorCode")) {
                 return
             }
             notify(false, "system", "utterance-error", currentLanguage, currentLanguage, true,
@@ -448,9 +568,20 @@ object RuntimeSpeechEngine {
         pending = speak
         scheduleInitWatchdog(context, text, language, request, mode, cloudError, config)
         if (system == null) {
+            val instanceToken = ++engineInstanceSeq
+            activeEngineInstanceSeq = instanceToken
+            var createdRef: TextToSpeech? = null
             try {
                 val created = TextToSpeech(context) { status ->
                     main.post {
+                        val target = createdRef
+                        // 旧 TTS 实例迟到回调绝不得关闭新重建的实例或误杀当前看门狗
+                        if (!isCurrentEngineInit(instanceToken, activeEngineInstanceSeq, target != null && target === system)) {
+                            if (target != null && target !== system) {
+                                try { target.shutdown() } catch (_: Exception) { }
+                            }
+                            return@post
+                        }
                         cancelInitWatchdog()
                         ready = status == TextToSpeech.SUCCESS
                         val action = pending; pending = null
@@ -458,15 +589,17 @@ object RuntimeSpeechEngine {
                         else {
                             try { system?.shutdown() } catch (_: Exception) { }
                             system = null
+                            activeEngineInstanceSeq = 0
                             log("warn", "tts init failed status=$status")
                         }
                         action?.invoke()
                     }
                 }
+                createdRef = created
                 system = created
             } catch (e: Exception) {
                 cancelInitWatchdog()
-                system = null; ready = false; pending = null
+                system = null; activeEngineInstanceSeq = 0; ready = false; pending = null
                 log("warn", "tts create threw ${e.javaClass.simpleName}: ${e.message.orEmpty().take(80)}")
                 speakSystem(context, text, language, request, mode, cloudError, config)
             }
@@ -490,13 +623,16 @@ object RuntimeSpeechEngine {
                     log("warn", "tts onInit timed out after ${INIT_TIMEOUT_MS}ms, reinitializing TTS")
                     retriedInitTimeout = true
                     try { system?.shutdown() } catch (_: Exception) { }
-                    system = null; ready = false; pending = null
+                    system = null; activeEngineInstanceSeq = 0; ready = false; pending = null
                     systemRead(context, text, language, request, mode, cloudError, config)
                 }
                 StartTimeoutAction.FAIL -> {
                     try { system?.shutdown() } catch (_: Exception) { }
-                    system = null; ready = false; pending = null
+                    system = null; activeEngineInstanceSeq = 0; ready = false; pending = null
                     markSpeaking(false)
+                    if (cloudError.isEmpty() && tryFallbackToEdge(context, text, language, request, "init-timeout")) {
+                        return@Runnable
+                    }
                     val msg = if (cloudError.isNotEmpty()) {
                         "$cloudError（且系统语音引擎启动超时）"
                     } else {
@@ -526,6 +662,7 @@ object RuntimeSpeechEngine {
     ) {
         val engine = system
         if (engine == null) {
+            if (cloudError.isEmpty() && tryFallbackToEdge(context, text, language, request, "engine-unavailable")) return
             val msg = if (cloudError.isNotEmpty()) {
                 "$cloudError（且本机无内置系统语音）"
             } else {
@@ -538,11 +675,13 @@ object RuntimeSpeechEngine {
             resolveLanguage(language) { tag -> try { engine.setLanguage(Locale.forLanguageTag(tag)) } catch (_: Exception) { null } }
         } catch (e: Exception) {
             log("warn", "setLanguage failed ${e.javaClass.simpleName}: ${e.message.orEmpty().take(120)}")
+            if (cloudError.isEmpty() && tryFallbackToEdge(context, text, language, request, "language-check-failed")) return
             notify(false, mode, "language-check-failed", language, "", false, cloudError.ifEmpty { "系统语音不可用（${e.javaClass.simpleName}）" }, request)
             return
         }
         if (plan.reason == "fallback") log("info", "language ${plan.requested} unavailable, fell back to ${plan.language}")
         if (!plan.accepted) {
+            if (cloudError.isEmpty() && tryFallbackToEdge(context, text, language, request, "language-unavailable")) return
             val msg = if (cloudError.isNotEmpty()) {
                 "$cloudError（且系统语音不支持 ${plan.requested}）"
             } else {
@@ -562,7 +701,8 @@ object RuntimeSpeechEngine {
         if (plan.degraded) retriedDefault = true
         val max = minOf(180, TextToSpeech.getMaxSpeechInputLength())
         val parts = packedSentences(text, max).ifEmpty { listOf(text) }
-        lastUtteranceId = "sotv-$request-${parts.size - 1}"
+        val engSeq = activeEngineInstanceSeq
+        lastUtteranceId = formatUtteranceId(request, engSeq, parts.size - 1)
         utteranceStarted = false
         cancelStartWatchdog()
         val watchdog = Runnable {
@@ -575,8 +715,9 @@ object RuntimeSpeechEngine {
                 )
                 StartTimeoutAction.FAIL -> {
                     markSpeaking(false)
-                    notify(false, mode, "speak-error", plan.requested, plan.language, plan.degraded,
-                        "系统语音引擎无响应，请重试或改用云端语音", request)
+                    if (cloudError.isEmpty() && tryFallbackToEdge(context, text, language, request, "start-timeout")) return@Runnable
+                    val msg = if (cloudError.isNotEmpty()) "$cloudError（且系统语音引擎无响应）" else "系统语音引擎无响应，请重试或改用云端语音"
+                    notify(false, mode, "speak-error", plan.requested, plan.language, plan.degraded, msg, request)
                 }
             }
         }
@@ -586,7 +727,7 @@ object RuntimeSpeechEngine {
         notify(true, mode, if (plan.degraded) "language-fallback" else "ok", plan.requested.ifEmpty { plan.language }, plan.language, plan.degraded, "", request)
         parts.forEachIndexed { index, part ->
             val rc = try {
-                engine.speak(part, if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, speakParams, "sotv-$request-$index")
+                engine.speak(part, if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, speakParams, formatUtteranceId(request, engSeq, index))
             } catch (e: Exception) {
                 log("warn", "engine.speak threw ${e.javaClass.simpleName}: ${e.message.orEmpty().take(120)}")
                 TextToSpeech.ERROR
@@ -610,13 +751,14 @@ object RuntimeSpeechEngine {
         cancelStartWatchdog()
         markSpeaking(false)
         try { system?.shutdown() } catch (_: Exception) { }
-        system = null; ready = false; utteranceStarted = false
+        system = null; activeEngineInstanceSeq = 0; ready = false; utteranceStarted = false
         if (!retriedSpeakError) {
             retriedSpeakError = true
             systemRead(context, text, language, request, mode, cloudError)
         } else {
-            notify(false, mode, "speak-error", planRequested, planLanguage, planDegraded,
-                "系统语音引擎无响应，请重试或改用云端语音", request)
+            if (cloudError.isEmpty() && tryFallbackToEdge(context, text, language, request, "speak-error")) return
+            val msg = if (cloudError.isNotEmpty()) "$cloudError（且系统语音引擎无响应）" else "系统语音引擎无响应，请重试或改用云端语音"
+            notify(false, mode, "speak-error", planRequested, planLanguage, planDegraded, msg, request)
         }
     }
 

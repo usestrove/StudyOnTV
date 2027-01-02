@@ -52,7 +52,7 @@ internal fun GateService.checkForegroundImpl() {
     if (!canOverlay) currentOverlay().hide()
     val free = status.optBoolean("free")
     val unlimited = status.optJSONObject("override")?.optString("mode") == "indefinite"
-    if (InputSupport.active || AnswerInput.isSettling() || MainActivity.cameraChooserActive) {
+    if (InputSupport.active || AnswerInput.isSettling()) {
         wasUsing = false; lockedAudioBlockedNow = false
         beatWatchImpl(false)
         currentOverlay().suspend(); WatchAccessibilityService.suspendGate()
@@ -116,33 +116,43 @@ internal fun GateService.checkForegroundImpl() {
     foregroundPackage = pkg
     ownActivityForeground = ownForeground
     monitoringNow = monitoring
+    if (MainActivity.isCameraChooserActive(now)) {
+        val allowedCamera = pkg == null || pkg == packageName || Foreground.isTransient(pkg) ||
+            (!SystemSettingsGuard.isSettings(this, pkg) && MainActivity.isAllowedCameraChooserPackage(pkg))
+        if (allowedCamera && !SystemSettingsGuard.tamperActive(now, hasForegroundPackage = !pkg.isNullOrEmpty())) {
+            wasUsing = false; lockedAudioBlockedNow = false
+            beatWatchImpl(false)
+            currentOverlay().suspend(); WatchAccessibilityService.suspendGate()
+            countdown.hide()
+            return
+        }
+        MainActivity.clearCameraChooser()
+    }
+    if (SystemSettingsGuard.installOnlyActive(now)) {
+        val allowedInstaller = pkg == null || pkg == packageName || Foreground.isTransient(pkg) ||
+            SystemSettingsGuard.isPackageInstaller(pkg)
+        if (allowedInstaller && !SystemSettingsGuard.tamperActive(now, hasForegroundPackage = !pkg.isNullOrEmpty())) {
+            settingsBlockedNow = false; freeNow = free; wasUsing = false; lockedAudioBlockedNow = false; beatWatchImpl(false)
+            hideAllImpl(); countdown.hide()
+            if (MediaPause.active) releaseMuteWithoutGateImpl("install")
+            return
+        }
+        SystemSettingsGuard.revokeInstallOnly()
+    }
     val whitelistedNow = pkg != null && whitelistNow.contains(pkg)
     // 记住孩子正在用的应用，解锁后用它「回到原画面」（issue #68 / #74）；
     // 门卫在屏上时不覆写，避免孩子按 Home 让底层切回桌面后冲掉原视频应用。
     if (!GateService.hasGate() && pkg != null && pkg != packageName && !exempt(pkg, false)) GateService.rememberActive(pkg)
     if (SystemSettingsGuard.tamperActive()) SystemSettingsGuard.syncForeground(this, pkg, now)
     val settingsBlocked = SystemSettingsGuard.blocked(
-        context = this,
-        awake = awake,
-        monitoring = monitoring,
-        unlimited = unlimited,
-        pkg = pkg,
-        blockSettings = config.optBoolean("blockSettingsDuringControl", true),
-        recentlyVerified = AdminAuth.recentlyVerified(),
-        now = now
+        this, awake, monitoring, unlimited, pkg, config.optBoolean("blockSettingsDuringControl", true), AdminAuth.recentlyVerified(), now
     )
     settingsBlockedNow = settingsBlocked
     val inExemptWindow = DeviceRuntime.learning.activeWindow(config)?.mode == "exempt"
     val appRestricted = !settingsBlocked && awake && monitoring && !ownForeground && AppAccessPolicy.isBlocked(
         mode = config.optString("appAccessMode", AppAccessPolicy.MODE_NONE),
-        restrictedApps = AppAccessPolicy.restrictedAppsOf(config),
-        watchWhitelist = whitelistNow,
-        pkg = pkg,
-        ownPackage = packageName,
-        supervisionEnabled = true,
-        unlimited = unlimited,
-        inExemptWindow = inExemptWindow,
-        recentlyVerified = AdminAuth.recentlyVerified(),
+        restrictedApps = AppAccessPolicy.restrictedAppsOf(config), watchWhitelist = whitelistNow, pkg = pkg, ownPackage = packageName,
+        supervisionEnabled = true, unlimited = unlimited, inExemptWindow = inExemptWindow, recentlyVerified = AdminAuth.recentlyVerified(),
         isSystemExempt = pkg != null && exempt(pkg, includeLauncher = true),
         hasLauncherActivity = pkg != null && AppAccessPolicy.hasLauncherActivity(this, pkg)
     )
@@ -161,26 +171,13 @@ internal fun GateService.checkForegroundImpl() {
     val tickDecision = RuntimeManager.withFallback {
         it.gate.evaluateTick(
             GateTickInput(
-                awake = awake,
-                monitoring = monitoring,
-                ownForeground = ownForeground,
-                isTv = DeviceBridge.isTv(this),
-                pkg = pkg,
-                ownPackage = packageName,
-                whitelistedNow = whitelistedNow,
-                isExempt = pkg != null && exempt(pkg),
-                isExemptNonSettings = pkg != null && exempt(pkg, false),
-                isLauncher = isLauncherPkg,
-                launcherPlaying = isLauncherPlay,
-                isTransient = isTransientPkg,
-                trafficAssistPlaying = isTrafficAssist,
-                free = free,
-                settingsBlocked = settingsBlocked,
-                appRestricted = appRestricted,
-                reason = statusReason,
-                pendingFeedback = pendingFeedback,
-                practiceMode = practiceMode,
-                hasGate = GateService.hasGate()
+                awake = awake, monitoring = monitoring, ownForeground = ownForeground, isTv = DeviceBridge.isTv(this),
+                pkg = pkg, ownPackage = packageName, whitelistedNow = whitelistedNow,
+                isExempt = pkg != null && exempt(pkg), isExemptNonSettings = pkg != null && exempt(pkg, false),
+                isLauncher = isLauncherPkg, launcherPlaying = isLauncherPlay, isTransient = isTransientPkg,
+                trafficAssistPlaying = isTrafficAssist, free = free, settingsBlocked = settingsBlocked,
+                appRestricted = appRestricted, reason = statusReason, pendingFeedback = pendingFeedback,
+                practiceMode = practiceMode, hasGate = GateService.hasGate()
             )
         )
     }
@@ -195,6 +192,7 @@ internal fun GateService.checkForegroundImpl() {
     val obsPauseAudio = osObserve?.optBoolean("pauseAudio", false) == true
     val obsCountActive = osObserve?.optBoolean("countActive", false) == true
     val obsForceOverlay = osObserve?.optBoolean("forceOverlay", false) == true
+    val prevLockedPausing = lockedAudioBlockedNow
     val lockedPausing = lockedAudio == LockedAudioAction.PAUSE_AUDIO || obsPauseAudio
     lockedAudioBlockedNow = lockedPausing
     val gateActivity = Foreground.resumedActivity() as? GateActivity
@@ -205,8 +203,9 @@ internal fun GateService.checkForegroundImpl() {
     val gateReason = tickDecision.gateReason
     freeNow = effectiveFree
     if (effectiveFree && MediaPause.active) MediaPause.releaseAll(this)
-    if (lockedPausing && !MediaPause.active) MediaPause.pause(this)
-    else if (!lockedPausing && !awake && !gateShownImpl() && MediaPause.active) MediaPause.releaseAll(this)
+    if (lockedPausing) MediaPause.pause(this, GateService.LOCKED_AUDIO_MUTE_SCOPE)
+    else if (prevLockedPausing) MediaPause.release(this, GateService.LOCKED_AUDIO_MUTE_SCOPE)
+    if (!lockedPausing && !awake && !gateShownImpl() && MediaPause.active) MediaPause.releaseAll(this)
     gateExpectedNow = tickDecision.gateExpectedNow || obsForceOverlay || fullscreenRestrictedGate
     AudioController.syncLearningActivity(effectiveFree, gateExpectedNow)
     wasUsing = tickDecision.wasUsing || lockedAudio == LockedAudioAction.COUNT || obsCountActive
@@ -220,14 +219,8 @@ internal fun GateService.checkForegroundImpl() {
     val rememberedPkg = GateService.rememberedActive()
     val underlyingWhitelisted = rememberedPkg != null && whitelistNow.contains(rememberedPkg)
     if (gateActivity != null && GatePresentation.shouldAutoDismissGateActivity(
-            awake = awake,
-            gateExpected = gateExpectedNow,
-            underlyingWhitelisted = underlyingWhitelisted,
-            free = free,
-            canExit = status.optBoolean("canExit"),
-            freeQuotaSeconds = status.optLong("freeQuotaSeconds"),
-            dailyGoalDone = status.optBoolean("dailyGoalDone"),
-            launchReason = gateActivity.intent?.getStringExtra("reason")
+            awake, gateExpectedNow, underlyingWhitelisted, free, status.optBoolean("canExit"),
+            status.optLong("freeQuotaSeconds"), status.optBoolean("dailyGoalDone"), gateActivity.intent?.getStringExtra("reason")
         )
     ) {
         gateActivity.finish()
@@ -443,7 +436,11 @@ internal fun GateService.updateCountdownImpl(status: JSONObject, state: GateTick
             )
         )
     }
-    if (show) countdown.update(seconds, cfg.optString("countdownPosition", "top-right")) else {
+    val ext = cfg.optJSONObject("ext")
+    val opacity = CountdownOverlay.normalizeOpacityPercent(
+        if (ext != null && ext.has("countdownOpacity")) ext.optInt("countdownOpacity", CountdownOverlay.DEFAULT_OPACITY_PERCENT) else null
+    )
+    if (show) countdown.update(seconds, cfg.optString("countdownPosition", "top-right"), opacity) else {
         countdown.hide()
         countdownActiveAt = -1L
         countdownPackage = null

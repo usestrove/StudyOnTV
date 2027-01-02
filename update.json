@@ -1,31 +1,31 @@
 {
-  "version": "0.7.10",
-  "versionCode": 89,
+  "version": "0.7.12",
+  "versionCode": 91,
   "force": false,
-  "notes": "- 新增「加今日上限 · 需答题」调时方式：今日用时已满但答题次数未满时，可临时放宽上限并继续按规则答题换时长，次日自动恢复\n- 学情掌握进度、分科目统计与科目详情按当前孩子出题范围独立计算，多孩新增题库不再误关已有题库\n- 错题本支持原位直接编辑改题并显示所属题库，「全部题目」置顶便于跨库查找\n- 新增学习徽章、年度学习总结长图、答题页右上角徽章展示与休息页护眼远眺画面\n- 新增手机本地存储与浏览器自动定期备份，自动同步当年法定节假日并补齐 2027 节假日底表\n- 语音朗读优化：修复 TCL 等电视音频解码失败与音量偏低，规范化算式与符号朗读，新增 0.7× 慢速档位与遥控器重读快捷键\n- 电视与平板核心体验修复：修复小米电视悬浮答题键盘回退、创维软键盘拉起、黑屏假待机持续扣时、单应用限时与锁屏连点 5 下闪回，数学符号栏改为按需展开",
-  "publishedAt": "2027-01-01T06:05:31.379Z",
+  "notes": "- 加固防卸载与系统设置拦截，修复锁屏恢复与权限引导过程中的绕过问题\n- 隐藏桌面图标在卸载重装后自动恢复，配对页新增一键恢复桌面图标按钮\n- 修复自动更新切换、系统时间跳变锁屏、音频朗读与听力题导入体验问题\n- 提升远程连接稳定性，修复答题页与家长面板多处交互细节",
+  "publishedAt": "2027-01-02T05:39:39.997Z",
   "assets": {
     "tv": {
-      "name": "StudyOnTV-Android-TV-v0.7.10.apk",
-      "url": "https://github.com/chadyi/StudyOnTV/releases/download/v0.7.10/StudyOnTV-Android-TV-v0.7.10.apk",
-      "sha256": "73d21479b1e3d562ac6ef1e45938622579535e8b59e61b5c25a45d6dd9a7f399",
-      "size": 4922022
+      "name": "StudyOnTV-Android-TV-v0.7.12.apk",
+      "url": "https://github.com/chadyi/StudyOnTV/releases/download/v0.7.12/StudyOnTV-Android-TV-v0.7.12.apk",
+      "sha256": "8e6cc640640a97e72b8277b7c4fb2bd7284be8dd36f7ea6f976f5e1d917ec241",
+      "size": 4976366
     },
     "mobile": {
-      "name": "StudyOnTV-Mobile-v0.7.10.apk",
-      "url": "https://github.com/chadyi/StudyOnTV/releases/download/v0.7.10/StudyOnTV-Mobile-v0.7.10.apk",
-      "sha256": "c4309548f0771c6f511a86275eeda17333ccf03e8e9b9ff0d810942bab75ffc6",
-      "size": 4921553
+      "name": "StudyOnTV-Mobile-v0.7.12.apk",
+      "url": "https://github.com/chadyi/StudyOnTV/releases/download/v0.7.12/StudyOnTV-Mobile-v0.7.12.apk",
+      "sha256": "f3e8363d409c0ec8d84764b117bd205dc4a544b107c9bb5d4885197e8a87042e",
+      "size": 4976268
     },
     "parent": {
-      "name": "StudyOnTV-Parent-v0.7.7.apk",
-      "url": "https://github.com/chadyi/StudyOnTV/releases/download/parent-v0.7.7/StudyOnTV-Parent-v0.7.7.apk",
-      "sha256": "6f329e3a92ac76cdc95347583530abead3616afc1ce6f86c83e7d3cf02320d60",
-      "size": 1127598,
-      "version": "0.7.7",
-      "versionCode": 86,
-      "notes": "- 优化家长端首页、设备控制台与扩展页面的加载稳定性与响应速度\n- 已配对远程设备在服务暂时不可达时，首页与远程控制台提示「正在维护中，请稍后再试。」\n- 优化无线装机与权限处理流程，支持更多常用格式文件的导出与分享\n- 提升页面异常自动恢复能力，保持仅申请网络与安装所需基础权限",
-      "publishedAt": "2026-12-26T03:13:55.529Z",
+      "name": "StudyOnTV-Parent-v0.7.9.apk",
+      "url": "https://github.com/chadyi/StudyOnTV/releases/download/parent-v0.7.9/StudyOnTV-Parent-v0.7.9.apk",
+      "sha256": "85794ad2b1b0fc06478828c4208ba5839a0fea7ecce1d90b9624afa8c39406bb",
+      "size": 1174868,
+      "version": "0.7.9",
+      "versionCode": 88,
+      "notes": "- 修复 Android 14 及以上局域网搜设备闪退，修复 Android 5–6 应用内更新无法打开安装包的问题\n- 优化无线安装推送的传输稳定性，减少大包推送末尾卡住的情况\n- 提升远程连接、本地备份管理与学习海报导出的稳定性\n- 加强家长端页面安全校验与升级启动自检",
+      "publishedAt": "2027-01-02T05:42:27.190Z",
       "pgyerUrl": "https://www.pgyer.com/tilegetijiazhangduan",
       "pgyerKey": "cf1fecd88600b38eeea69bea4cc8d1e1"
     }

@@ -6,6 +6,8 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.KeyEvent
 import org.json.JSONObject
@@ -13,13 +15,25 @@ import java.util.concurrent.CopyOnWriteArraySet
 
 /**
  * 媒体暂停与可逆静音控制（迁入 `:runtime` 后支持热更新）：
- * 先请求音频焦点并发送暂停键，仅对无视暂停键的后台播放器执行可逆 `STREAM_MUSIC` 静音，
+ * 先请求临时音频焦点并发送暂停键，仅对无视暂停键的后台播放器执行可逆 `STREAM_MUSIC` 静音，
  * 完整保留 HDMI 固定音量保护（#116）、防音量面板闪烁（#162）、朗读免误静音（#168）与 Sony audio_hal 刷新（#197）。
  */
 object RuntimeMediaPause {
     private const val PAUSE_WAIT_MS = 1500L
+    private const val RESTORE_RETRY_DELAY_MS = 250L
+    /** 使用临时音频焦点，确保底层 HDMI / LiveTV 信号源留在系统焦点栈中，答完题释放后自动收到 AUDIOFOCUS_GAIN 恢复声音。 */
+    const val FOCUS_GAIN_TYPE = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
     /** 朗读结束后留足 5 秒缓冲，覆盖讯飞等本地 TTS 引擎回调 onDone 早于音频缓冲区播完的尾音。 */
     private const val SPEECH_ENFORCE_GRACE_MS = 5_000L
+
+    enum class OwnerReleaseAction { IGNORE_UNHELD, KEEP_ACTIVE, RELEASE_ALL }
+
+    /** 统一多归属静音释放判定：未持有归属忽略，仍有其他归属保持静音，最后一个归属退出时才恢复音频。 */
+    fun evaluateOwnerRelease(owners: MutableSet<String>, ownerId: String): OwnerReleaseAction {
+        val removed = if (ownerId.isNotEmpty()) owners.remove(ownerId) else false
+        if (ownerId.isNotEmpty() && !removed) return OwnerReleaseAction.IGNORE_UNHELD
+        return if (owners.isNotEmpty()) OwnerReleaseAction.KEEP_ACTIVE else OwnerReleaseAction.RELEASE_ALL
+    }
 
     fun nextHoldingAfterFocusChange(currentHolding: Boolean, focusChange: Int): Boolean = when (focusChange) {
         AudioManager.AUDIOFOCUS_GAIN -> true
@@ -71,7 +85,9 @@ object RuntimeMediaPause {
     private var focusRequest: Any? = null
     private val owners = CopyOnWriteArraySet<String>()
     @Volatile private var holding = false
+    @Volatile private var focusRequested = false
     private var muted = false
+    private var api21StreamMuted = false
     private var attempts = 0
     private var lastKey = 0L
     private var originalVolume = 0
@@ -105,19 +121,17 @@ object RuntimeMediaPause {
         null
     }
 
-    private fun sendPause(audio: AudioManager, includeStop: Boolean = false) {
+    private fun sendPause(audio: AudioManager) {
         val now = SystemClock.uptimeMillis()
+        // 仅发送可恢复的 MEDIA_PAUSE，不发破坏性的 MEDIA_STOP，避免电视 HDMI 信号源或直播应用停掉音频管线后无法自动恢复
         audio.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, 0))
         audio.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, 0))
-        if (includeStop) {
-            audio.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_STOP, 0))
-            audio.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_STOP, 0))
-        }
         lastKey = SystemClock.elapsedRealtime()
     }
 
     @Suppress("DEPRECATION")
     private fun requestFocus(audio: AudioManager): Boolean = try {
+        focusRequested = true
         if (Build.VERSION.SDK_INT >= 26) {
             val (nextReq, granted) = requestFocusSlot(
                 existing = focusRequest as? AudioFocusRequest,
@@ -126,7 +140,7 @@ object RuntimeMediaPause {
                         .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
                         .build()
-                    AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    AudioFocusRequest.Builder(FOCUS_GAIN_TYPE)
                         .setAudioAttributes(attrs)
                         .setAcceptsDelayedFocusGain(false)
                         .setOnAudioFocusChangeListener(listener)
@@ -138,7 +152,7 @@ object RuntimeMediaPause {
             focusRequest = nextReq
             granted
         } else {
-            audio.requestAudioFocus(listener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN) ==
+            audio.requestAudioFocus(listener, AudioManager.STREAM_MUSIC, FOCUS_GAIN_TYPE) ==
                 AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         }
     } catch (_: Throwable) {
@@ -157,30 +171,48 @@ object RuntimeMediaPause {
         } catch (_: Exception) { }
     }
 
+    @Volatile internal var gateActiveProvider: () -> Boolean = { false }
+
     @Suppress("DEPRECATION")
     private fun setMuted(audio: AudioManager, value: Boolean) {
+        if (Build.VERSION.SDK_INT < 23) {
+            // Android 5.x setStreamMute 按客户端进程引用计数：重复 mute 会叠高计数导致单次 unmute 无法恢复；
+            // 若孩子按音量+把音量顶起来，直接置 0 而不重复叠 setStreamMute 引用计数。
+            if (value && api21StreamMuted) {
+                val vol = try { audio.getStreamVolume(AudioManager.STREAM_MUSIC) } catch (_: Exception) { 0 }
+                if (vol > 0) {
+                    muteWrites++
+                    log("info", "mute write api21 zero-volume (#$muteWrites)")
+                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+                }
+                return
+            }
+            if (!value && !api21StreamMuted && try { audio.getStreamVolume(AudioManager.STREAM_MUSIC) > 0 } catch (_: Exception) { false }) {
+                return
+            }
+            muteWrites++
+            log("info", "mute write $value (#$muteWrites)")
+            audio.setStreamMute(AudioManager.STREAM_MUSIC, value)
+            api21StreamMuted = value
+            return
+        }
         val already = try {
-            if (Build.VERSION.SDK_INT >= 23) audio.isStreamMute(AudioManager.STREAM_MUSIC)
-            else audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0
+            audio.isStreamMute(AudioManager.STREAM_MUSIC)
         } catch (_: Exception) { false }
         if (already == value) return
         muteWrites++
         log("info", "mute write $value (#$muteWrites)")
-        if (Build.VERSION.SDK_INT >= 23) {
-            audio.adjustStreamVolume(
-                AudioManager.STREAM_MUSIC,
-                if (value) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE,
-                0
-            )
-            if (value && !try { audio.isStreamMute(AudioManager.STREAM_MUSIC) } catch (_: Exception) { true }) {
-                try {
-                    audio.setStreamMute(AudioManager.STREAM_MUSIC, true)
-                } catch (e: SecurityException) {
-                    throw e
-                } catch (_: Exception) { }
-            }
-        } else {
-            audio.setStreamMute(AudioManager.STREAM_MUSIC, value)
+        audio.adjustStreamVolume(
+            AudioManager.STREAM_MUSIC,
+            if (value) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE,
+            0
+        )
+        if (value && !try { audio.isStreamMute(AudioManager.STREAM_MUSIC) } catch (_: Exception) { true }) {
+            try {
+                audio.setStreamMute(AudioManager.STREAM_MUSIC, true)
+            } catch (e: SecurityException) {
+                throw e
+            } catch (_: Exception) { }
         }
     }
 
@@ -272,13 +304,13 @@ object RuntimeMediaPause {
             if (!holding) holding = requestFocus(audio)
             if (!canMute) {
                 if (attempts < 2) {
-                    sendPause(audio, includeStop = true)
+                    sendPause(audio)
                     attempts++
                 }
                 return
             }
             if (attempts < 2) {
-                sendPause(audio, includeStop = true)
+                sendPause(audio)
                 attempts++
                 return
             }
@@ -316,6 +348,10 @@ object RuntimeMediaPause {
             val current = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
             val preWriteVolume = computePreRestoreVolume(originallyMuted, touched, savedVolume, current)
             val writeVolume = preWriteVolume != null
+            if (Build.VERSION.SDK_INT < 23 && !originallyMuted) {
+                // Android 5.x 必须先解引用计数静音再设音量，避免音量被静音层吞掉
+                setMuted(audio, false)
+            }
             if (preWriteVolume != null) {
                 audio.setStreamVolume(
                     AudioManager.STREAM_MUSIC,
@@ -324,8 +360,10 @@ object RuntimeMediaPause {
                 )
             }
             if (!originallyMuted) {
-                setMuted(audio, false)
-                if (Build.VERSION.SDK_INT >= 23) try { audio.setStreamMute(AudioManager.STREAM_MUSIC, false) } catch (_: Exception) { }
+                if (Build.VERSION.SDK_INT >= 23) {
+                    setMuted(audio, false)
+                    try { audio.setStreamMute(AudioManager.STREAM_MUSIC, false) } catch (_: Exception) { }
+                }
                 val nowVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
                 val postWriteVolume = computePostUnmuteVolume(originallyMuted, writeVolume, touched, savedVolume, userVolume, nowVolume)
                 if (postWriteVolume != null) {
@@ -370,7 +408,12 @@ object RuntimeMediaPause {
 
     @Synchronized
     fun recover(context: Context) {
-        if (!active) try { restore(context) } catch (_: Throwable) { }
+        if (!active && !gateActiveProvider()) try { restore(context) } catch (_: Throwable) { }
+    }
+
+    @Synchronized
+    private fun retryRestoreAfterRelease(context: Context) {
+        if (!active && try { restore(context) } catch (_: Throwable) { false }) muted = false
     }
 
     @Synchronized
@@ -381,13 +424,31 @@ object RuntimeMediaPause {
 
     @Synchronized
     fun release(context: Context, ownerId: String) {
-        val removed = if (ownerId.isNotEmpty()) owners.remove(ownerId) else false
-        if (active) return
+        val action = evaluateOwnerRelease(owners, ownerId)
+        if (action == OwnerReleaseAction.IGNORE_UNHELD) {
+            // 热更切换新内核后内存 owners 已空但磁盘仍标记 media_muted=true 时，兜底恢复音量
+            if (owners.isEmpty()) recover(context)
+            return
+        }
+        if (action != OwnerReleaseAction.RELEASE_ALL) return
         lastReleaseAt = SystemClock.elapsedRealtime()
-        if (removed) log("info", "release owner, active=false muted=$muted")
-        if (try { restore(context) } catch (_: Throwable) { false }) muted = false
-        if (holding || focusRequest != null) audio(context)?.let(::abandonFocus)
+        if (ownerId.isNotEmpty()) log("info", "release owner=$ownerId, active=false muted=$muted")
+        // 解锁离开答题页时先立刻释放朗读占用的 AudioTrack 与 TTS，避免电视音频 HAL 在交还焦点瞬间仍被备用流占用
+        RuntimeSpeechEngine.releaseAudioHardwareNow()
+        val restored = try { restore(context) } catch (_: Throwable) { false }
+        if (restored) {
+            muted = false
+        } else {
+            val appCtx = context.applicationContext ?: context
+            try {
+                Looper.getMainLooper()?.let { looper ->
+                    Handler(looper).postDelayed({ retryRestoreAfterRelease(appCtx) }, RESTORE_RETRY_DELAY_MS)
+                }
+            } catch (_: Throwable) { }
+        }
+        if (focusRequested || holding || focusRequest != null) audio(context)?.let(::abandonFocus)
         focusRequest = null
+        focusRequested = false
         holding = false
         attempts = 0
     }
@@ -395,10 +456,11 @@ object RuntimeMediaPause {
     @Synchronized
     fun stopRuntime() {
         val ctx = RuntimeOsController.currentKernel()?.appContext
-        if (ctx != null && (holding || focusRequest != null)) {
+        if (ctx != null && (focusRequested || holding || focusRequest != null)) {
             audio(ctx)?.let(::abandonFocus)
         }
         focusRequest = null
+        focusRequested = false
         holding = false
         owners.clear()
         attempts = 0

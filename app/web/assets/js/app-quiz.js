@@ -35,9 +35,12 @@
     if (payload.focus) state.lastStartOpts = payload;
     else if (!arg) state.lastStartOpts = null;
     if (fromGate === true) payload.fromGate = true;
+    var reqGen = ++app.rt.startGen;
     state.busy = true;
     app.request('/api/quiz/start', payload, function (error, result) {
+      if (reqGen !== app.rt.startGen) return;
       state.busy = false;
+      if (state.screen === 'dictation' || (app.isDictationActive && app.isDictationActive())) return;
       if (error) {
         showRetry(error);
         return;
@@ -123,7 +126,12 @@
         state.lockReason = '';
         app.show('lock'); $('lockTitle').textContent = T('quiz.unlockedTitle');
         var watchSeconds = (state.learning.remainingSeconds || 0) + (state.learning.freeQuotaSeconds || 0);
-        $('lockDesc').textContent = T('quiz.unlockedDesc', { minutes: Math.ceil(watchSeconds / 60) });
+        if (watchSeconds > 0) {
+          $('lockDesc').textContent = T('quiz.unlockedDesc', { minutes: Math.ceil(watchSeconds / 60) });
+        } else {
+          $('lockDesc').textContent = '';
+          $('lockDesc').style.display = 'none';
+        }
         $('lockNote').textContent = '';
         $('lockActions').innerHTML = '<button class="btn btn-primary focusable" data-action="home">' + T('common.backHome') + '</button>' +
           '<button class="btn btn-ghost focusable" data-action="start-study" data-focus="quiz">' + T('quiz.continuePractice') + '</button>';
@@ -181,9 +189,13 @@
     var skipRead = !!(opts && opts.skipAutoRead) || (readKey && app.rt.lastAutoReadKey === readKey);
     if (!skipRead) {
       if (item.listen) {
-        // 听力题只播听力文本：题干和选项一律不进 TTS，否则选项被念出来等于给答案
-        if (state.speech && state.speech.autoRead) { app.rt.lastAutoReadKey = readKey; app.playListen(item); }
-        else { app.rt.lastAutoReadKey = ''; app.nativeCall('stopReading'); }
+        // 听力题只播听力文本且默认出题自动播一次，不要求家长先开启全局「自动朗读」开关
+        app.rt.lastAutoReadKey = readKey;
+        app.playListen(item);
+      } else if (item.audio && window.SOTVNative) {
+        // 带音频附件的听力题与 listen 保持一致：进入题目自动播放一次，无需先开全局自动朗读
+        app.rt.lastAutoReadKey = readKey;
+        app.nativeCall('playAudio', [item.audio]);
       } else if (state.speech && state.speech.autoRead) {
         app.rt.lastAutoReadKey = readKey;
         app.nativeCall('readInLanguage', [app.readText(item), item.language || '']);

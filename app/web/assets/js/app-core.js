@@ -19,7 +19,7 @@
     sessionToken: ''
   };
   var rt = {
-    pagePaused: false, pollGeneration: 0, stateLoads: 0, pendingPosts: 0,
+    pagePaused: false, pollGeneration: 0, startGen: 0, stateLoads: 0, pendingPosts: 0,
     toastTimer: null, nextTimer: null, resumeTimer: null,
     taps: 0, lastTap: 0, upTaps: 0, lastUpTap: 0,
     renderedQuestionNonce: null, questionInputAllowedAt: 0,
@@ -104,8 +104,10 @@
   // 听力题：listen 只交给朗读，屏幕上不显示；listenTimes 限制本组最多播几次（默认 5 次）
   // 闪卡（memorize）与测验（quiz）阶段分开计数；朗读失败时自动退回本次计数
   function listenKey(item) {
-    var phase = (state.round && state.round.studyPhase === 'memorize') ? 'memorize' : 'quiz';
-    return phase + ':' + String((item && (item.id || item.q)) || '');
+    var r = state.round || {};
+    var phase = r.studyPhase === 'memorize' ? 'memorize' : 'quiz';
+    var scope = phase === 'quiz' ? String(r.nonce || '') : String(r.id || '');
+    return phase + ':' + scope + ':' + String((item && (item.id || item.q)) || '');
   }
   function listenCap(item) {
     var cap = Number(item && item.listenTimes);
@@ -129,7 +131,7 @@
   function playListen(item) {
     if (!item || !item.listen || listenLeft(item) <= 0) return false;
     var key = listenKey(item);
-    var lang = item.language || 'en-US';
+    var lang = item.language || (/[\u4e00-\u9fff]/.test(item.listen) ? 'zh-CN' : 'en-US');
     var rate = Number(item.listenRate);
     var usedNative = false;
     if (canReadRate() && rate >= 0.7 && rate <= 1.5) {
@@ -347,8 +349,9 @@
     rt.stateLoads++;
     request(path, null, function (error, result) {
       rt.stateLoads--;
-      // 后台读请求不能覆盖切孩子、答题、页面恢复等显式操作的状态。
-      if (polling && (generation !== rt.pollGeneration || !pollAllowed())) return;
+      // 已被更新请求取代的过期响应一律丢弃，后台轮询还要确认当前仍允许轮询。
+      if (generation !== rt.pollGeneration) return;
+      if (polling && !pollAllowed()) return;
       if (!error) {
         state.config = result.config || {};
         state.learning = result.learning || {};

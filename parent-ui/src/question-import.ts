@@ -19,6 +19,7 @@ import {
   cleanMultiline,
   detectNumbering,
   difficultyOf,
+  extractEmbeddedListen,
   languageOf,
   lookup,
   optionsAndImagesOf,
@@ -32,8 +33,11 @@ export type BankImport = { items: any[]; issues: ImportIssue[]; total: number };
 
 function normalizeItem(item: any, numbering: 'zero' | 'one'): any {
   if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('不是一条题目对象');
-  const listen = clean(lookup(item, LISTEN_KEYS)).slice(0, 1000);
-  const stem = stemOf(item) || (listen ? '听录音作答' : '');
+  const explicitListen = clean(lookup(item, LISTEN_KEYS)).slice(0, 1000);
+  const rawStem = stemOf(item);
+  const split = extractEmbeddedListen(rawStem);
+  const listen = (explicitListen || split.listen).slice(0, 1000);
+  const stem = (split.listen ? split.q : rawStem) || (listen ? '听录音作答' : '');
   if (!stem) throw new Error('缺少题干（可用字段：q / question / 题目 / 题干）');
   if (stem.length > 5000) throw new Error('题干超过 5000 字');
   const { options, optionImages } = optionsAndImagesOf(item);
@@ -47,8 +51,10 @@ function normalizeItem(item: any, numbering: 'zero' | 'one'): any {
   if (id) out.id = id;
 
   if (type === 'boolean') {
-    // 本项目用 k 表示选项序号：0 = 正确，1 = 错误；外部题库多用「正确 / 对 / √」
-    const correct = typeof answer === 'number' ? answer === 0 : boolOf(answer);
+    // 本项目自有字段 k 用 0 = 正确 / 1 = 错误；外部题库数值答案通常 1 = 正确 / 0 = 错误
+    const correct = typeof answer === 'number'
+      ? (ownAnswer !== undefined ? answer === 0 : answer === 1)
+      : boolOf(answer);
     if (correct === null) throw new Error('判断题缺少正确答案（正确 / 错误）');
     out.a = ['正确', '错误'];
     out.k = correct ? 0 : 1;
@@ -99,6 +105,7 @@ function normalizeItem(item: any, numbering: 'zero' | 'one'): any {
   if (listen && listenRate >= 0.7 && listenRate <= 1.5) out.listenRate = listenRate;
   const language = lookup(item, LANGUAGE_KEYS);
   if (language !== undefined) out.language = languageOf(language);
+  else if (listen && /[A-Za-z]/.test(listen) && !/[\u4e00-\u9fff]/.test(listen)) out.language = 'en-US';
   const rawEnabled = lookup(item, ['enabled', '启用']);
   if (rawEnabled === false) out.enabled = false;
   return out;

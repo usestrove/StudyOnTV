@@ -29,6 +29,12 @@ class LanServer(
         internal fun isRescueRollbackRoute(method: String, path: String): Boolean =
             method == "POST" && path == "/api/runtime/rollback"
 
+        /** 显式开启 SO_REUSEADDR 后再绑定，避免进程被固件拉起时旧连接处于 TIME_WAIT 导致 8099 漂移到随机端口。 */
+        internal fun bindReusableServerSocket(p: Int): ServerSocket = ServerSocket().apply {
+            reuseAddress = true
+            bind(java.net.InetSocketAddress(p))
+        }
+
         internal data class ChildSwitchDecision(
             val allowed: Boolean,
             val errorCode: String? = null,
@@ -67,8 +73,9 @@ class LanServer(
         ): String = LanAccessPolicy.formatSyncSuccessMessage(scopes, mode, syncedQuestions, totalQuestions)
     }
 
-    private var socket: ServerSocket? = null
-    private val pool = Executors.newFixedThreadPool(if (BuildConfig.FLAVOR == "tv") 4 else 6)
+    @Volatile private var socket: ServerSocket? = null
+    // 预留足够线程容纳热更路由内环 localApi() 递归调用，避免 4 个并发请求把线程池占满导致自死锁
+    private val pool = Executors.newFixedThreadPool(if (BuildConfig.FLAVOR == "tv") 8 else 10)
     internal val router = Router()
     private val staticAssets = LanStaticAssets(context, assets)
     @Volatile private var running = false
@@ -83,16 +90,32 @@ class LanServer(
         running = true
         PeerDiscovery.start(context, store, portProvider = { boundPort }, ipProvider = { localIp() })
         MdnsDiscovery.start(context, store, portProvider = { boundPort }, ipProvider = { localIp() })
-        Thread {
+        Thread({
+            var errors = 0
             while (running) {
+                val active = socket?.takeUnless { it.isClosed } ?: rebindListeningSocket()
+                if (active == null) {
+                    if (running) try { Thread.sleep(250) } catch (_: InterruptedException) { break }
+                    continue
+                }
                 try {
-                    val client = socket!!.accept()
+                    val client = active.accept()
+                    errors = 0
                     pool.execute { handle(client) }
-                } catch (e: Exception) {
-                    if (running) Thread.sleep(50)
+                } catch (_: Exception) {
+                    if (!running) break
+                    errors++
+                    if (active.isClosed || errors >= 3) {
+                        try { active.close() } catch (_: Exception) { }
+                        if (socket === active) socket = null
+                        errors = 0
+                        try { Thread.sleep(200) } catch (_: InterruptedException) { break }
+                    } else {
+                        try { Thread.sleep(50) } catch (_: InterruptedException) { break }
+                    }
                 }
             }
-        }.apply { isDaemon = true }.start()
+        }, "sotv-lan-accept").apply { isDaemon = true }.start()
     }
 
     fun stop() {
@@ -100,14 +123,26 @@ class LanServer(
         PeerDiscovery.stop()
         MdnsDiscovery.stop()
         try { socket?.close() } catch (_: Exception) { }
+        socket = null
         pool.shutdownNow()
     }
 
-    private fun tryBind(p: Int): Int? = try {
-        val s = ServerSocket(p)
+    internal fun rebindListeningSocket(): ServerSocket? {
+        val nextPort = tryBind(boundPort) ?: tryBind(port) ?: tryBind(8090) ?: tryBind(0) ?: return null
+        if (nextPort != boundPort) {
+            boundPort = nextPort
+            runCatching { Prefs.setLocalPort(context, nextPort) }
+        }
+        runCatching { Diag.warn("HTTP", "LanServer rebound listening socket port=$boundPort") }
+        runCatching { MdnsDiscovery.refresh() }
+        return socket
+    }
+
+    internal fun tryBind(p: Int): Int? = try {
+        val s = bindReusableServerSocket(p)
         socket = s
         s.localPort
-    } catch (e: Exception) {
+    } catch (_: Exception) {
         null
     }
 
@@ -158,7 +193,8 @@ class LanServer(
                         (adminKey != null && AdminAuth.verify(context, adminKey))
                     val integrationToken = token?.takeIf { it.startsWith("sotv_") }
                     integration = IntegrationAuth.verify(context, integrationToken)
-                    if (integration != null && !deviceAccess && !parent && !IntegrationAuth.takeBudget()) {
+                    val allowedByDevice = deviceAccess && LanAccessPolicy.isDeviceRouteAllowed(method, path)
+                    if (integration != null && !parent && !allowedByDevice && !IntegrationAuth.takeBudget()) {
                         return json(out, 429, err("too_many_requests").put("message", "请求太频繁，请稍后再试"), origin)
                     }
                     if (!deviceAccess && !parent && integration == null) {
@@ -344,6 +380,52 @@ class LanServer(
         head.append("\r\n")
         out.write(head.toString().toByteArray(Charsets.UTF_8))
         if (body.isNotEmpty()) out.write(body)
+        out.flush()
+    }
+
+    internal fun replyFile(
+        out: OutputStream,
+        code: Int,
+        contentType: String?,
+        file: java.io.File,
+        extra: Map<String, String> = emptyMap(),
+        origin: String? = null
+    ) {
+        val length = file.length().coerceAtLeast(0L)
+        val head = StringBuilder()
+        head.append("HTTP/1.1 ").append(code).append(" ").append(reason(code)).append("\r\n")
+        if (contentType != null) head.append("Content-Type: ").append(contentType).append("\r\n")
+        head.append("Content-Length: ").append(length).append("\r\n")
+        head.append("Connection: close\r\n")
+        if (!extra.containsKey("Cache-Control")) head.append("Cache-Control: no-store\r\n")
+        val corsOrigin = allowedCorsOrigin(origin)
+        extra.forEach { (k, v) ->
+            if (k.equals("Vary", ignoreCase = true) && corsOrigin != null && corsOrigin != "*") {
+                head.append("Vary: ").append(v).append(", Origin\r\n")
+            } else {
+                head.append(k).append(": ").append(v).append("\r\n")
+            }
+        }
+        if (corsOrigin != null) {
+            head.append("Access-Control-Allow-Origin: ").append(corsOrigin).append("\r\n")
+            if (corsOrigin != "*" && extra.keys.none { it.equals("Vary", ignoreCase = true) }) {
+                head.append("Vary: Origin\r\n")
+            }
+            head.append("Access-Control-Allow-Methods: GET,POST,PUT,DELETE,OPTIONS\r\n")
+            head.append("Access-Control-Allow-Headers: Content-Type,X-Admin-Token,Authorization,X-Admin-Key,X-Device-Token\r\n")
+            head.append("Access-Control-Allow-Private-Network: true\r\n")
+        }
+        head.append("\r\n")
+        out.write(head.toString().toByteArray(Charsets.UTF_8))
+        if (length > 0L) {
+            java.io.FileInputStream(file).use { input ->
+                val buf = ByteArray(32 * 1024)
+                var read: Int
+                while (input.read(buf).also { read = it } >= 0) {
+                    if (read > 0) out.write(buf, 0, read)
+                }
+            }
+        }
         out.flush()
     }
 

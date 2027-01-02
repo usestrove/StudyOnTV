@@ -51,6 +51,26 @@ internal object ParentRuntimeNet {
         return LanNet.isPrivateLanIp(host)
     }
 
+    /** 识别 Tailscale 等专网覆盖地址（100.64.0.0/10 与 .ts.net）：直连绕过系统代理并禁用重定向，但不放松 EU 仅本地隐私校验。 */
+    internal fun isTailscaleOverlayUrl(rawUrl: String): Boolean {
+        val u = rawUrl.trim()
+        val lower = u.lowercase(Locale.US)
+        val normalized = when {
+            lower.startsWith("ws://") -> "http://" + u.substring(5)
+            lower.startsWith("wss://") -> "https://" + u.substring(6)
+            lower.startsWith("http://") || lower.startsWith("https://") -> u
+            else -> return false
+        }
+        val host = try {
+            URL(normalized).host.trim().trimStart('[').trimEnd(']').lowercase(Locale.US)
+        } catch (_: Exception) {
+            return false
+        }
+        return host.isNotEmpty() && (LanNet.isTailscaleCgnatIp(host) || host.endsWith(".ts.net"))
+    }
+
+    internal fun shouldBypassProxy(rawUrl: String): Boolean = isLocalUrl(rawUrl) || isTailscaleOverlayUrl(rawUrl)
+
     internal fun sanitizeHeaders(headers: JSONObject?): List<Pair<String, String>> {
         if (headers == null) return emptyList()
         val out = ArrayList<Pair<String, String>>()
@@ -66,7 +86,7 @@ internal object ParentRuntimeNet {
     }
 
     internal fun shouldFollowRedirects(url: String, localOnly: Boolean = BuildConfig.LOCAL_ONLY): Boolean =
-        !localOnly && !isLocalUrl(url)
+        !localOnly && !shouldBypassProxy(url)
 
     fun httpRequest(reqJson: String, localOnly: Boolean = BuildConfig.LOCAL_ONLY): String {
         val req = try { JSONObject(reqJson) } catch (_: Exception) {
@@ -82,7 +102,7 @@ internal object ParentRuntimeNet {
         var conn: HttpURLConnection? = null
         return try {
             val parsed = URL(url)
-            val c = (if (isLocalUrl(url)) parsed.openConnection(Proxy.NO_PROXY) else parsed.openConnection()) as HttpURLConnection
+            val c = (if (shouldBypassProxy(url)) parsed.openConnection(Proxy.NO_PROXY) else parsed.openConnection()) as HttpURLConnection
             c.requestMethod = method
             c.connectTimeout = timeoutMs
             c.readTimeout = timeoutMs
@@ -129,7 +149,7 @@ internal object ParentRuntimeNet {
         var conn: HttpURLConnection? = null
         return try {
             val target = URL("$clean/api/update/check")
-            val c = (if (isLocalUrl(clean)) target.openConnection(Proxy.NO_PROXY) else target.openConnection()) as HttpURLConnection
+            val c = (if (shouldBypassProxy(clean)) target.openConnection(Proxy.NO_PROXY) else target.openConnection()) as HttpURLConnection
             c.requestMethod = "POST"
             c.connectTimeout = 3_000
             c.readTimeout = 4_000
@@ -210,9 +230,13 @@ internal object ParentRuntimeNet {
             }
             val sock = try {
                 val raw = Socket(Proxy.NO_PROXY)
+                socket = raw
                 raw.connect(InetSocketAddress(host, port), 10_000)
+                raw.soTimeout = 15_000
                 if (tls) {
                     val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(raw, host, port, true) as SSLSocket
+                    socket = ssl
+                    ssl.soTimeout = 15_000
                     ssl.startHandshake()
                     if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(host, ssl.session)) {
                         try { ssl.close() } catch (_: Exception) { }
@@ -221,7 +245,9 @@ internal object ParentRuntimeNet {
                     ssl
                 } else raw
             } catch (e: Exception) {
-                listener.onFailure((e.message ?: e.javaClass.simpleName).take(160)); return
+                if (!closed) listener.onFailure((e.message ?: e.javaClass.simpleName).take(160))
+                closeQuietly()
+                return
             }
             socket = sock
             try {
@@ -283,11 +309,14 @@ internal object ParentRuntimeNet {
         }
 
         private fun readFrames(input: InputStream) {
+            var fragOpcode = -1
+            val fragBuf = ByteArrayOutputStream()
             while (!closed) {
                 val b0 = input.read()
                 if (b0 < 0) break
                 val b1 = input.read()
                 if (b1 < 0) break
+                val fin = (b0 and 0x80) != 0
                 val opcode = b0 and 0x0F
                 val masked = (b1 and 0x80) != 0
                 var len = (b1 and 0x7F).toLong()
@@ -299,22 +328,59 @@ internal object ParentRuntimeNet {
                     len = 0L
                     for (i in 0..7) len = (len shl 8) or (ext[i].toLong() and 0xFFL)
                 }
-                if (len < 0L || len > MAX_WS_FRAME_BYTES) { close(1009, "frame too large"); break }
+                if (len < 0L || len > MAX_WS_FRAME_BYTES) {
+                    close(1009, "frame too large")
+                    listener.onClosed(1009, "frame too large")
+                    return
+                }
                 val mask = if (masked) ByteArray(4).also { readFully(input, it) } else null
                 val payload = ByteArray(len.toInt()).also { readFully(input, it) }
                 if (mask != null) for (i in payload.indices) payload[i] = (payload[i].toInt() xor mask[i and 3].toInt()).toByte()
                 when (opcode) {
-                    0x1 -> listener.onText(String(payload, Charsets.UTF_8))
-                    0x2 -> listener.onBinary(payload)
                     0x8 -> {
                         val code = if (payload.size >= 2) ((payload[0].toInt() and 0xFF) shl 8) or (payload[1].toInt() and 0xFF) else 1000
                         val reason = if (payload.size > 2) String(payload, 2, payload.size - 2, Charsets.UTF_8) else ""
                         closed = true
                         listener.onClosed(code, reason)
-                        break
+                        return
                     }
                     0x9 -> sendFrame(0xA, payload)
+                    0xA -> Unit
+                    0x1, 0x2 -> {
+                        if (fin) {
+                            fragOpcode = -1
+                            fragBuf.reset()
+                            if (opcode == 0x1) listener.onText(String(payload, Charsets.UTF_8))
+                            else listener.onBinary(payload)
+                        } else {
+                            fragOpcode = opcode
+                            fragBuf.reset()
+                            fragBuf.write(payload)
+                        }
+                    }
+                    0x0 -> {
+                        if (fragOpcode != -1) {
+                            if (fragBuf.size() + payload.size > MAX_WS_FRAME_BYTES) {
+                                close(1009, "frame too large")
+                                listener.onClosed(1009, "frame too large")
+                                return
+                            }
+                            fragBuf.write(payload)
+                            if (fin) {
+                                val full = fragBuf.toByteArray()
+                                val doneOp = fragOpcode
+                                fragOpcode = -1
+                                fragBuf.reset()
+                                if (doneOp == 0x1) listener.onText(String(full, Charsets.UTF_8))
+                                else listener.onBinary(full)
+                            }
+                        }
+                    }
                 }
+            }
+            if (!closed) {
+                closed = true
+                listener.onClosed(1006, "eof")
             }
         }
 

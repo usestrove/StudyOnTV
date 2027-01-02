@@ -31,8 +31,10 @@ object LanNet {
     const val MAGIC_PEER = "SOTV_PEER_V1"
     private const val MAX_PACKET_BYTES = 512
 
-    internal fun formatHostPort(host: String, port: Int, scheme: String = "http"): String =
-        if ((scheme == "https" && port == 443) || (scheme == "http" && port == 80)) host else "$host:$port"
+    internal fun formatHostPort(host: String, port: Int, scheme: String = "http"): String {
+        val fmtHost = if (host.contains(':') && !host.startsWith("[")) "[$host]" else host
+        return if ((scheme == "https" && port == 443) || (scheme == "http" && port == 80)) fmtHost else "$fmtHost:$port"
+    }
 
     data class ParsedHost(val ip: String, val port: Int, val scheme: String = "http") {
         val host: String get() = formatHostPort(ip, port, scheme)
@@ -126,28 +128,37 @@ object LanNet {
         return octets
     }
 
+    /** 识别 Tailscale / RFC6598 CGNAT 专网 IPv4（100.64.0.0/10），仅用于绕过系统代理，不放宽 EU 隐私边界。 */
+    fun isTailscaleCgnatIp(ip: String): Boolean {
+        val o = parseIpv4Octets(ip) ?: return false
+        return o[0] == 100 && o[1] in 64..127
+    }
+
+    internal fun shouldBypassProxyHost(host: String): Boolean =
+        isPrivateLanIp(host) || isTailscaleCgnatIp(host) || host.lowercase(Locale.US).endsWith(".ts.net")
+
+    private fun isAllowedIpv4Pair(a: Int, b: Int): Boolean =
+        !(a == 0 || a == 127 || (a == 169 && b == 254) || a >= 224)
+
     private fun isAllowedManualIpv4(ip: String): Boolean {
         val o = parseIpv4Octets(ip) ?: return false
-        val a = o[0]
-        val b = o[1]
-        if (a == 0 || a == 127 || (a == 169 && b == 254) || a >= 224) return false
-        return true
+        return isAllowedIpv4Pair(o[0], o[1])
     }
 
     private fun isAllowedManualIpv6(bracketed: String): Boolean {
         if (!bracketed.startsWith("[") || !bracketed.endsWith("]")) return false
         val inner = bracketed.substring(1, bracketed.length - 1).lowercase(Locale.US)
-        if (inner.isEmpty() || inner.length > 45 || !inner.contains(':')) return false
-        if (inner.any { it !in '0'..'9' && it !in 'a'..'f' && it != ':' && it != '.' }) return false
-        if (inner == "::" || inner == "::1" || inner.startsWith("fe8") || inner.startsWith("fe9") ||
-            inner.startsWith("fea") || inner.startsWith("feb") || inner.startsWith("ff")
+        if (inner.isEmpty() || inner.length > 45 || !inner.contains(':') ||
+            inner.any { it !in '0'..'9' && it !in 'a'..'f' && it != ':' && it != '.' }
         ) return false
-        val groups = inner.split(':').filter { it.isNotEmpty() }
-        if (groups.isEmpty()) return false
-        if (groups.all { it.all { ch -> ch == '0' } } ||
-            (groups.dropLast(1).all { it.all { ch -> ch == '0' } } && groups.last().trimStart('0') == "1")
-        ) return false
-        return true
+        val addr = try { InetAddress.getByName(inner) } catch (_: Exception) { return false }
+        if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isMulticastAddress) return false
+        val raw = addr.address
+        if (raw.size == 4) return isAllowedIpv4Pair(raw[0].toInt() and 0xFF, raw[1].toInt() and 0xFF)
+        if (raw.size != 16) return false
+        val zero10 = (0 until 10).all { raw[it].toInt() == 0 }
+        val embeddedV4 = zero10 && ((raw[10] == 0xFF.toByte() && raw[11] == 0xFF.toByte()) || (raw[10].toInt() == 0 && raw[11].toInt() == 0))
+        return !embeddedV4 || isAllowedIpv4Pair(raw[12].toInt() and 0xFF, raw[13].toInt() and 0xFF)
     }
 
     private fun isAllowedManualDomain(host: String): Boolean {
@@ -318,7 +329,7 @@ object LanNet {
         try {
             sock = DatagramSocket().apply { broadcast = true; soTimeout = 150 }
             val targets = broadcastTargets()
-            val start = System.currentTimeMillis()
+            val start = System.nanoTime() / 1_000_000L
             val deadline = start + waitMs
             sendBroadcastPulse(sock, targets, payload)
             var nextPulseAt = start + 400L
@@ -326,7 +337,7 @@ object LanNet {
             val maxPulses = if (waitMs >= 900L) 3 else 2
             val buf = ByteArray(MAX_PACKET_BYTES)
             while (true) {
-                val now = System.currentTimeMillis()
+                val now = System.nanoTime() / 1_000_000L
                 if (now >= deadline) break
                 if (pulsesSent < maxPulses && now >= nextPulseAt) {
                     sendBroadcastPulse(sock, targets, payload)
@@ -365,7 +376,7 @@ object LanNet {
     fun probeHelloTarget(target: ParsedHost, timeoutMs: Int = 2500): DiscoveredDevice? {
         if (BuildConfig.LOCAL_ONLY && !isPrivateLanIp(target.ip)) return null
         val url = URL("${target.baseUrl}/api/hello")
-        val rawConn = if (isPrivateLanIp(target.ip)) url.openConnection(Proxy.NO_PROXY) else url.openConnection()
+        val rawConn = if (shouldBypassProxyHost(target.ip)) url.openConnection(Proxy.NO_PROXY) else url.openConnection()
         val conn = (rawConn as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = timeoutMs
@@ -375,7 +386,7 @@ object LanNet {
         }
         return try {
             if (conn.responseCode !in 200..299) return null
-            val body = conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
+            val body = conn.inputStream.use { ParentRuntimeVerify.readBoundedUtf8(it, 64 * 1024) }
             val json = JSONObject(body)
             if (json.optString("app") != "StudyOnTV") return null
             DiscoveredDevice(
@@ -402,8 +413,8 @@ object LanNet {
      */
     fun scanStudyOnTvSubnet(
         port: Int = DEFAULT_HTTP_PORT,
-        connectTimeoutMs: Int = 220,
-        maxTotalMs: Long = 1800L,
+        connectTimeoutMs: Int = 450,
+        maxTotalMs: Long = 3600L,
         skipIps: Set<String> = emptySet(),
         onFound: ((DiscoveredDevice) -> Unit)? = null
     ): List<DiscoveredDevice> {
@@ -411,15 +422,15 @@ object LanNet {
         if (candidates.isEmpty()) return emptyList()
         val found = CopyOnWriteArrayList<DiscoveredDevice>()
         val seenIds = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
-        val budget = maxTotalMs.coerceIn(500L, 4000L)
-        val deadline = System.currentTimeMillis() + budget
-        val pool = Executors.newFixedThreadPool(48)
+        val budget = maxTotalMs.coerceIn(500L, 6000L)
+        val deadline = (System.nanoTime() / 1_000_000L) + budget
+        val pool = Executors.newFixedThreadPool(64)
         try {
             for (ip in candidates) pool.execute {
-                if (System.currentTimeMillis() >= deadline) return@execute
+                if ((System.nanoTime() / 1_000_000L) >= deadline) return@execute
                 val open = try { Socket().use { it.connect(InetSocketAddress(ip, port), connectTimeoutMs); true } } catch (_: Exception) { false }
-                if (!open || System.currentTimeMillis() >= deadline + 400L) return@execute
-                val dev = probeHello(ip, port, timeoutMs = 600)
+                if (!open || (System.nanoTime() / 1_000_000L) >= deadline + 600L) return@execute
+                val dev = probeHello(ip, port, timeoutMs = 1000)
                 if (dev != null && seenIds.add(dev.id)) { found.add(dev); onFound?.invoke(dev) }
             }
             pool.shutdown()

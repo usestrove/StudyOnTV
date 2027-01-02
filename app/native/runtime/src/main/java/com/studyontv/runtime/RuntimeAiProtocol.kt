@@ -6,12 +6,185 @@ import org.json.JSONObject
 import java.util.Locale
 
 /** AI 服务商预设、出题提示词、请求降级、错误本地化与 JSON 提取，随 runtime-v* 热更生效。 */
-internal object RuntimeAiProtocol {
+object RuntimeAiProtocol {
     private val thinkBlockRe = Regex("(?is)<(think|thinking)\\b[^>]*>.*?</\\1>")
     private val fenceBlockRe = Regex("(?s)```(?:json|JSON)?\\s*(.*?)\\s*```")
     private val maxTokensRangeBracketRe = Regex("""\[\s*\d+\s*,\s*(\d+)\s*]""")
     private val maxTokensCeilingRe = Regex("""(?:<=|at most|maximum(?:\s+allowed)?(?:\s+is)?|less than or equal to|up to|limit(?:\s+of)?|not exceed|exceeds?)\s*(\d+)""")
     private val maxTokensBetweenRe = Regex("""between\s+\d+\s+and\s+(\d+)""")
+    private val dedupPunctRe = Regex("[\\s,，。？?！!、；;：:（）()\"'“”‘’《》<>]")
+    private val ALLOWED_TYPES = listOf("single", "multiple", "boolean", "text", "subjective")
+    private val LISTEN_ALIASES = listOf(
+        "listen", "listentext", "listen_text", "listening", "listeningtext", "listening_text",
+        "audiotext", "audio_text", "script", "audioscript", "audio_script", "transcript", "readingtext",
+        "听力", "听力原文", "听力文本", "听力内容", "听力材料",
+        "朗读原文", "朗读内容", "朗读文本", "录音原文", "录音内容", "录音文本", "录音材料",
+        "播放内容", "语音内容", "音频原文", "音频文本", "音频内容"
+    )
+    private const val LISTEN_LABEL_PATTERN =
+        "(?:听力原文|听力文本|听力内容|听力材料|朗读原文|朗读内容|朗读文本|录音原文|录音内容|录音文本|录音材料|播放内容|语音内容|音频原文|音频文本|音频内容|audio\\s*script|listening\\s*text|listen\\s*text|audio\\s*text|listening|transcript|script|听力|朗读)"
+    private const val STEM_RESUME_LOOKAHEAD =
+        "(?=\\n\\s*(?:(?:问题|题目|题干|请问|Question|Q)\\s*[:：]|(?:请|听录音|根据(?:录音|听力|对话|短文)|Listen\\b))|$)"
+    private val inlineListenRe = Regex("(?i)[（(]\\s*$LISTEN_LABEL_PATTERN\\s*[:：]\\s*([^）)\\n]+?)\\s*[）)]")
+    private val bracketListenRe = Regex("(?i)(?:^|\\n)\\s*[【\\[]\\s*$LISTEN_LABEL_PATTERN\\s*[】\\]]\\s*[:：]?\\s*\\n?([\\s\\S]*?)$STEM_RESUME_LOOKAHEAD")
+    private val lineListenRe = Regex("(?i)(?:^|\\n)\\s*$LISTEN_LABEL_PATTERN\\s*[:：]\\s*\\n?([\\s\\S]*?)$STEM_RESUME_LOOKAHEAD")
+    private val sameLineListenRe = Regex("(?i)(?:[。！？!?;；]|\\s)\\s*$LISTEN_LABEL_PATTERN\\s*[:：]\\s*([\\s\\S]*?)$STEM_RESUME_LOOKAHEAD")
+    private val cueStemListenRe = Regex("^(听(?:录音|音频|对话|短文|句子|材料|单词|音)[^：:\\n]{0,24}?)\\s*[:：]\\s*\\n?([\\s\\S]+)$")
+
+    private fun extractListenField(item: JSONObject): String {
+        val lowerToKey = HashMap<String, String>()
+        val it = item.keys()
+        while (it.hasNext()) {
+            val k = it.next()
+            lowerToKey[k.lowercase(Locale.US)] = k
+        }
+        for (alias in LISTEN_ALIASES) {
+            val hit = lowerToKey[alias.lowercase(Locale.US)] ?: continue
+            val value = item.nonBlankScalar(hit)
+            if (value.isNotEmpty()) return value.take(1000)
+        }
+        return ""
+    }
+
+    /** 兜底剥离模型误塞进题干 q 的听力原文/录音材料段落，防止直接展示在答题屏上并补齐 listen 字段。 */
+    fun extractEmbeddedListen(rawQ: String): Pair<String, String> {
+        val normalized = rawQ.replace("\r\n", "\n").replace('\r', '\n').trim()
+        if (normalized.isEmpty()) return "" to ""
+        val patterns = listOf(inlineListenRe to false, bracketListenRe to true, lineListenRe to true, sameLineListenRe to false)
+        for ((re, isBlock) in patterns) {
+            val match = re.find(normalized) ?: continue
+            val extracted = match.groupValues.getOrNull(1)?.trim().orEmpty()
+            if (extracted.isEmpty()) continue
+            val before = normalized.substring(0, match.range.first)
+            val after = normalized.substring(match.range.last + 1)
+            val sep = if (isBlock && before.trim().isNotEmpty() && after.trim().isNotEmpty() &&
+                !before.endsWith('\n') && !after.startsWith('\n')
+            ) "\n" else ""
+            val cleaned = (before + sep + after)
+                .replace(Regex("[^\\S\\n]+\\n"), "\n")
+                .replace(Regex("\\n{3,}"), "\n\n")
+                .trim()
+            return cleaned to extracted.take(1000)
+        }
+        val cueMatch = cueStemListenRe.find(normalized)
+        if (cueMatch != null) {
+            val stemPart = cueMatch.groupValues[1].trim()
+            val payload = cueMatch.groupValues[2].trim()
+            val looksDialogue = Regex("(?m)^\\s*(?:[A-Z]|Boy|Girl|Man|Woman|Teacher|Student|男|女)\\s*[:：]").containsMatchIn(payload)
+            val bareQuestionOnly = !looksDialogue && (payload.endsWith("?") || payload.endsWith("？")) && !payload.contains('\n')
+            if (payload.isNotEmpty() && !bareQuestionOnly) {
+                return stemPart to payload.take(1000)
+            }
+        }
+        return normalized to ""
+    }
+
+    private fun normKey(text: String): String =
+        text.lowercase(Locale.US).replace(dedupPunctRe, "")
+
+    /** 与宿主 StoreQuestionWrite 口径一致：听力题结合 listen 文本生成复合去重键，避免多道「听录音作答」被误判重复。 */
+    fun questionDedupKey(rawStem: String, rawListen: String = ""): String {
+        val listen = rawListen.trim()
+        val stem = rawStem.trim().ifEmpty { if (listen.isNotEmpty()) "听录音作答" else "" }
+        val sk = normKey(stem)
+        val lk = normKey(listen)
+        return if (lk.isNotEmpty()) "$sk|$lk" else sk
+    }
+
+    private fun looksPureEnglish(text: String): Boolean {
+        var hasLatin = false
+        for (ch in text) {
+            val code = ch.code
+            if (code in 0x4E00..0x9FFF || code in 0x3400..0x4DBF || code in 0xF900..0xFAFF) return false
+            if (ch in 'A'..'Z' || ch in 'a'..'z') hasLatin = true
+        }
+        return hasLatin
+    }
+
+    /** 校验并归一化 AI 生成的题目列表，完整保留听力字段（listen / listenTimes / listenRequired / listenRate）与 language。 */
+    fun normalizeGeneratedItems(
+        raw: JSONArray,
+        existingKeys: MutableSet<String>,
+        skipDuplicates: Boolean,
+        subject: String,
+        level: String,
+        bank: String,
+        allowedLanguages: List<String> = RuntimeCloudSpeech.LANGUAGES
+    ): Pair<JSONArray, Int> {
+        val items = JSONArray()
+        var duplicate = 0
+        for (i in 0 until raw.length()) {
+            val item = raw.optJSONObject(i) ?: continue
+            val type = item.optString("type")
+            val explicitListen = extractListenField(item)
+            val rawQ = item.optString("q").trim()
+            val (strippedQ, embeddedListen) = extractEmbeddedListen(rawQ)
+            val listen = (if (explicitListen.isNotEmpty()) explicitListen else embeddedListen).take(1000)
+            val cleanedQ = if (embeddedListen.isNotEmpty()) strippedQ else rawQ
+            val q = cleanedQ.ifEmpty { if (listen.isNotEmpty()) "听录音作答" else "" }
+            if (type !in ALLOWED_TYPES || q.isEmpty() || q.length > 500) continue
+            val key = questionDedupKey(q, listen)
+            if (skipDuplicates && key.isNotEmpty() && !existingKeys.add(key)) { duplicate++; continue }
+            val next = JSONObject().put("type", type).put("q", q).put("difficulty", item.optInt("difficulty", 2).coerceIn(1, 5))
+            val tip = item.optString("tip").trim()
+            if (tip.isNotEmpty()) next.put("tip", tip.take(500))
+            if (subject.isNotEmpty()) next.put("subject", subject)
+            if (level.isNotEmpty()) next.put("level", level)
+            if (bank.isNotEmpty()) next.put("bank", bank)
+            if (listen.isNotEmpty()) {
+                next.put("listen", listen)
+                if (item.has("listenTimes")) {
+                    next.put("listenTimes", item.optInt("listenTimes", 5).coerceIn(1, 5))
+                }
+                if (item.has("listenRequired")) {
+                    next.put("listenRequired", item.optBoolean("listenRequired", false))
+                }
+                val rate = item.optDouble("listenRate", -1.0)
+                if (rate.isFinite() && rate in 0.7..1.5) next.put("listenRate", rate)
+            }
+            val rawLang = item.optString("language").trim()
+            val normalizedLang = when {
+                rawLang.isNotEmpty() && rawLang in allowedLanguages -> rawLang
+                listen.isNotEmpty() && looksPureEnglish(listen) && "en-US" in allowedLanguages -> "en-US"
+                else -> ""
+            }
+            if (normalizedLang.isNotEmpty()) next.put("language", normalizedLang)
+            when (type) {
+                "boolean" -> {
+                    next.put("a", JSONArray().put("正确").put("错误"))
+                    next.put("k", item.optInt("k", 0).coerceIn(0, 1))
+                }
+                "text" -> {
+                    val answers = item.optJSONArray("answers") ?: JSONArray()
+                    val list = (0 until answers.length()).map { answers.optString(it).trim() }.filter { it.isNotEmpty() }.distinct().take(8)
+                    if (list.isEmpty()) continue
+                    next.put("answers", JSONArray(list))
+                }
+                "subjective" -> {
+                    val model = item.optString("modelAnswer").trim()
+                    if (model.isEmpty()) continue
+                    next.put("modelAnswer", model.take(800))
+                    next.put("rubric", item.optString("rubric").trim().take(500))
+                }
+                else -> {
+                    val options = item.optJSONArray("a") ?: JSONArray()
+                    val list = (0 until options.length()).map { options.optString(it).trim() }.take(8)
+                    if (list.size < 2 || list.any { it.isEmpty() }) continue
+                    next.put("a", JSONArray(list))
+                    if (type == "multiple") {
+                        val indices = item.optJSONArray("correctIndices") ?: JSONArray()
+                        val correct = (0 until indices.length()).map { indices.optInt(it) }.filter { it in list.indices }.distinct().sorted()
+                        if (correct.isEmpty()) continue
+                        next.put("correctIndices", JSONArray(correct))
+                    } else {
+                        next.put("k", item.optInt("k", 0).coerceIn(0, list.size - 1))
+                    }
+                }
+            }
+            items.put(next)
+        }
+        return items to duplicate
+    }
 
     fun providersJson(): String = JSONArray().apply {
         fun p(id: String, name: String, base: String, model: String, vision: String = "", note: String = "", keyUrl: String = "") = put(
@@ -36,6 +209,8 @@ internal object RuntimeAiProtocol {
 格式：{\"items\":[{\"type\":\"single\",\"q\":\"题干\",\"a\":[\"选项\",\"选项\"],\"k\":1,\"difficulty\":2,\"tip\":\"解析\"}]}
 type 只能是：single（单选，答案用 k 表示正确选项下标）、multiple（多选，用 correctIndices 数组）、boolean（判断，a 固定为 [\"正确\",\"错误\"]，k 为 0 或 1）、text（填空，用 answers 数组给出可接受答案）、subjective（主观题，用 modelAnswer 和 rubric）。
 每题必须有 q、type、difficulty（1-5）和完整答案；解析放在 tip，没有就填空字符串。题干和选项不要使用 HTML。
+外语或朗读题可填 language（zh-CN / zh-HK / zh-TW / en-US / en-GB）。
+听力题专用规则：凡需要「听录音再作答」的题目，必须把要朗读的原文放进 listen 字段（仅交给语音朗读，绝不展示在屏幕上，≤1000 字），同时 q 只写简短作答指令（如「听录音，选出正确答案」或「听录音，写出听到的单词」），严禁把听力原文写进 q；可按需附 listenTimes（1-5）、listenRequired（true/false）、listenRate（0.7-1.5）。普通阅读题不要填 listen。
 涉及数学、物理、化学公式时，优先使用标准 LaTeX 语法（行内公式用 $...$，独立公式用 $$...$$，JSON 字符串中反斜杠需双写如 \\frac{1}{2}）；填空题 answers 仍给出学生可直接键入的纯文本答案（如 "1/2"、"3"）。"""
         val weakPrompt = if (req.weakQuestions.isEmpty()) "" else buildString {
             append("\n以下是孩子近期出错的原题样本，请深入识别每题背后的核心概念与易错陷阱，")

@@ -37,6 +37,7 @@ class RuntimeEntryImpl : RuntimeModule {
     private val sleepEpoch = AtomicInteger(0)
 
     private val accessControlPolicy = RuntimeAccessControlPolicy { bridge }
+    private val lanPolicy = RuntimeLanPolicy({ bridge }, accessControlPolicy)
     private val accessibilityPolicy = RuntimeAccessibilityPolicy(
         accessControl = accessControlPolicy,
         bridgeProvider = { bridge },
@@ -64,14 +65,23 @@ class RuntimeEntryImpl : RuntimeModule {
         mediaPlaybackActiveProvider = {
             RuntimeOsController.mediaPlaybackProbeForTest?.invoke()
                 ?: if (kernelAttached) RuntimeOsController.isMediaPlaybackActive() else true
+        },
+        onTempUnlockObserved = {
+            lanPolicy.suppressRecentlyVerifiedWindow()
+        },
+        gateServiceProvider = {
+            if (kernelAttached) RuntimeOsController.currentKernel()?.activeGateService() else null
         }
     )
+    init {
+        accessControlPolicy.observedClassProvider = { accessibilityPolicy.observedClassFor(it) }
+    }
     override val accessControl: AccessControlPolicy = accessControlPolicy
     override val accessibility: AccessibilityPolicy = accessibilityPolicy
     override val gate: GatePolicy = gatePolicy
     override val learning: LearningPolicy = RuntimeLearningPolicy()
     override val protocols: ServiceProtocolPolicy = RuntimeServiceProtocolPolicy()
-    override val lan: LanServerPolicy = RuntimeLanPolicy({ bridge }, accessControlPolicy)
+    override val lan: LanServerPolicy = lanPolicy
 
     override fun onKernelAttach(kernel: OsKernel) {
         kernelAttached = true
@@ -94,6 +104,7 @@ class RuntimeEntryImpl : RuntimeModule {
         this.bridge = bridge
         gatePolicy.resetState()
         accessControlPolicy.resetStickyState()
+        lanPolicy.clearRecentlyVerifiedWindowSuppression()
         accessibilityPolicy.resetState()
         if (kernelAttached) RuntimeOsController.resetWhitelistProbe()
         RuntimeRecentApps.resetInMemoryState()
@@ -101,6 +112,7 @@ class RuntimeEntryImpl : RuntimeModule {
         RuntimeExemptApps.resetInMemoryState()
         RuntimeTvTextInput.resetInMemoryState()
         RuntimePhotoInput.resetInMemoryState()
+        RuntimeMediaPause.gateActiveProvider = { gatePolicy.lastTickHasGateOverlay() }
         RuntimeRemoteRelay.start(bridge)
         RuntimeDictation.startRuntime(bridge)
         RuntimeHolidaySync.start(bridge)
@@ -110,6 +122,7 @@ class RuntimeEntryImpl : RuntimeModule {
     override fun onStop() {
         gatePolicy.resetState()
         accessControlPolicy.resetStickyState()
+        lanPolicy.clearRecentlyVerifiedWindowSuppression()
         accessibilityPolicy.resetState()
         if (kernelAttached) RuntimeOsController.resetWhitelistProbe()
         RuntimeRecentApps.resetInMemoryState()
@@ -127,10 +140,14 @@ class RuntimeEntryImpl : RuntimeModule {
 
     override fun onEvent(type: String, payloadJson: String) {
         when (type) {
+            "store_ready" -> {
+                RuntimeRemoteRelay.retryLoadIfStorePending(bridge)
+            }
             "screen_changed" -> {
                 val awake = try { JSONObject(payloadJson).optBoolean("awake", true) } catch (_: Exception) { true }
                 if (!awake) sleepEpoch.incrementAndGet()
                 RuntimeAppDailyLimits.onScreenChanged(awake)
+                RuntimeRemoteRelay.retryLoadIfStorePending(bridge)
                 RuntimeRemoteRelay.notifyStateChanged("screen")
             }
             "day_changed" -> {
@@ -140,7 +157,12 @@ class RuntimeEntryImpl : RuntimeModule {
                 RuntimeRemoteRelay.notifyStateChanged("day")
             }
             "config_saved" -> {
+                RuntimeRemoteRelay.retryLoadIfStorePending(bridge)
                 RuntimeHolidaySync.onConfigSaved(bridge, payloadJson)
+            }
+            "parent_verified" -> {
+                lanPolicy.clearRecentlyVerifiedWindowSuppression()
+                accessControlPolicy.clearRecentlyVerifiedSuppression()
             }
         }
     }
@@ -213,6 +235,7 @@ class RuntimeEntryImpl : RuntimeModule {
         }
         if (action == "enterOverlayAdmin") {
             gatePolicy.setOverlayAdminActive(true)
+            accessControlPolicy.clearRecentlyVerifiedSuppression()
             bridge?.log("warn", "Gate", "ParentActivity blocked or delayed, falling back to in-overlay /admin/ (runtime)")
             return JSONObject().put("ok", true).toString()
         }
@@ -237,6 +260,8 @@ class RuntimeEntryImpl : RuntimeModule {
             return RuntimePhotoInput.takeResult(payloadJson)
         }
         if (action == "notifyParentUnlock") {
+            lanPolicy.suppressRecentlyVerifiedWindow()
+            accessControlPolicy.clearRecentlyVerifiedSuppression()
             accessControlPolicy.invalidateOverrideCache(2_500L)
             RuntimeAppDailyLimits.clearLastBlocked()
             bridge?.refreshGateNow()
